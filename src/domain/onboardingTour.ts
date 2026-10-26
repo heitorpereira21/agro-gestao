@@ -250,12 +250,13 @@ export function resolveTourIdentity(
   }
 
   if (isOpenDemoSession) {
+    const isDemoStaff = cleanStaffId.startsWith('demo_');
     return {
-      userKey: `demo_${cleanStaffId}`.slice(0, 128),
+      userKey: `${isDemoStaff ? 'demo' : 'op'}_${cleanStaffId}`.slice(0, 128),
       ownerUid: cleanAuthUid,
       staffId: cleanStaffId,
       role: session.activeRole,
-      isDemo: true,
+      isDemo: isDemoStaff,
     };
   }
 

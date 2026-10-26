@@ -12,6 +12,7 @@ import {
 import { toast } from 'sonner';
 import {
   Button,
+  ConfirmDialog,
   EmptyState,
   Input,
   Modal,
@@ -40,6 +41,10 @@ import {
   exportRowsToExcel,
 } from '../services/exportService';
 import {
+  purgeDemoEnvironment,
+  seedDemoEnvironment,
+} from '../services/demoSeedService';
+import {
   saveOperationalSettingsRecord,
   saveStaffMemberRecord,
 } from '../services/firestoreService';
@@ -51,6 +56,7 @@ interface AdminGovernanceViewProps {
 export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }) => {
   const {
     session,
+    setSimulatedIdentity,
     staffDirectory,
     auditLogs,
     settings,
@@ -61,8 +67,10 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
   } = useApp();
 
   const [staffModalOpen, setStaffModalOpen] = useState(false);
-  const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
+  const [editingStaff, setEditingStaff] = useState(null as StaffMember | null);
   const [saving, setSaving] = useState(false);
+  const [maintenanceLoading, setMaintenanceLoading] = useState(false);
+  const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
 
   const [auditSearch, setAuditSearch] = useState('');
   const [auditModuleFilter, setAuditModuleFilter] = useState<string>('ALL');
@@ -177,7 +185,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
         toast.success(
           editingStaff
             ? 'Permissões e cadastro do colaborador atualizados.'
-            : 'Colaborador cadastrado! Ao acessar com este e-mail Google, receberá automaticamente o perfil configurado.'
+            : 'Colaborador cadastrado e liberado para seleção de operador ativo.'
         );
         setStaffModalOpen(false);
       } catch (err) {
@@ -247,7 +255,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Código</th>
-                    <th className="py-3 px-4">Nome / E-mail Autorizado</th>
+                    <th className="py-3 px-4">Nome / E-mail Corporativo</th>
                     <th className="py-3 px-4">Perfil (RBAC)</th>
                     <th className="py-3 px-4">Região / Alçada Desconto</th>
                     <th className="py-3 px-4">Status</th>
@@ -310,9 +318,9 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
           title={
             editingStaff
               ? 'Editar Colaborador e Permissões'
-              : 'Novo Vendedor / Operador Autorizado'
+              : 'Novo Vendedor / Operador'
           }
-          subtitle="Informe o e-mail Google que o colaborador utilizará para autenticar no sistema"
+          subtitle="Cadastre o colaborador para vincular carteira comercial, permissões e alçada de desconto"
           maxWidthClass="max-w-xl"
         >
           <form onSubmit={staffForm.handleSubmit(onSubmitStaff)} className="space-y-4">
@@ -351,12 +359,12 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  E-mail de Login *
+                  E-mail Corporativo / Contato *
                 </label>
                 <Input
                   type="email"
                   {...staffForm.register('email')}
-                  placeholder="vendedor@gmail.com"
+                  placeholder="vendedor@agroreal.com.br"
                 />
                 {staffForm.formState.errors.email && (
                   <p className="text-xs text-red-600 mt-1">
@@ -575,12 +583,45 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
     }
   };
 
+  const hasDemoRecords =
+    products.some((p) => p.isDemo) ||
+    visibleOrders.some((o) => o.isDemo) ||
+    staffDirectory.some((s) => s.isDemo);
+
   const handleFullBackupExport = () => {
     exportProductsWorkbook(products, 'xlsx');
     exportClientsWorkbook(visibleClients);
     exportOrdersWorkbook(visibleOrders, 'xlsx');
     exportMovementsWorkbook(stockMovements, 'xlsx');
     toast.success('Pacote de planilhas de contingência e backup exportado.');
+  };
+
+  const handleLoadTrainingData = async () => {
+    setMaintenanceLoading(true);
+    try {
+      const summary = await seedDemoEnvironment(session);
+      toast.success(
+        `Base de treinamento carregada (${summary.totalInserted} registros adicionados).`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao carregar base de treinamento.');
+    } finally {
+      setMaintenanceLoading(false);
+    }
+  };
+
+  const handlePurgeTrainingData = async () => {
+    setMaintenanceLoading(true);
+    try {
+      const removed = await purgeDemoEnvironment();
+      setSimulatedIdentity(null);
+      setConfirmPurgeOpen(false);
+      toast.success(`Ambiente limpo para produção (${removed} registros de teste removidos).`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao limpar dados de teste.');
+    } finally {
+      setMaintenanceLoading(false);
+    }
   };
 
   return (
@@ -732,30 +773,74 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-xs text-slate-600">
             <h2 className="text-base font-semibold text-slate-900 font-display">
-              Roteiro para Entrada em Produção (BR-040 KM 794)
+              Roteiro Operacional em Produção (BR-040 KM 794)
             </h2>
             <ol className="list-decimal pl-4 space-y-2 leading-relaxed">
               <li>
-                Caso tenha carregado dados <strong>[EXEMPLO]</strong> para avaliação, clique em{' '}
-                <strong>Limpar para Implantação Real</strong> na barra superior.
-              </li>
-              <li>
-                Acesse <strong>Usuários & Vendedores</strong> e cadastre os 4 vendedores, o
-                estoquista e o analista de faturamento com seus e-mails corporativos/Google.
+                Acesse <strong>Usuários & Vendedores</strong> e cadastre os vendedores, o estoquista
+                e o analista de faturamento para liberar a seleção rápida no topo do sistema.
               </li>
               <li>
                 Cadastre os fornecedores e representadas (DeLaval, CRV Lagoa e parceiros) e importe
-                a planilha real de <strong>Produtos</strong> e <strong>Clientes</strong>.
+                ou cadastre a base oficial de <strong>Produtos</strong> e <strong>Clientes</strong>.
               </li>
               <li>
-                Realize a contagem física no galpão da Rodovia BR-040 e registre a{' '}
+                Realize a contagem física no depósito da Rodovia BR-040 e registre a{' '}
                 <strong>Implantação de Estoque Inicial</strong> (individualmente ou via planilha
                 validada).
               </li>
+              <li>
+                Acompanhe os pedidos dos vendedores, conferência fiscal e baixas de estoque próprio
+                pela <strong>Fila de Faturamento</strong> e extraia relatórios gerenciais em Excel/PDF.
+              </li>
             </ol>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-xs text-slate-600">
+            <h2 className="text-sm font-semibold text-slate-900 font-display">
+              Manutenção de Base de Treinamento (Opcional)
+            </h2>
+            <p className="leading-relaxed">
+              {hasDemoRecords
+                ? 'Existem registros fictícios de homologação no banco. Remova-os abaixo para manter apenas cadastros oficiais da Agro Real.'
+                : 'O banco está limpo em modo de produção. Caso deseje realizar um treinamento interno com a equipe, é possível carregar e depois remover registros de exemplo com segurança.'}
+            </p>
+            <div>
+              {hasDemoRecords ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  disabled={maintenanceLoading}
+                  onClick={() => setConfirmPurgeOpen(true)}
+                >
+                  {maintenanceLoading ? 'Limpando...' : 'Remover Registros de Teste'}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={maintenanceLoading}
+                  onClick={handleLoadTrainingData}
+                >
+                  {maintenanceLoading ? 'Carregando...' : 'Carregar Base de Treinamento'}
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmPurgeOpen}
+        onClose={() => setConfirmPurgeOpen(false)}
+        onConfirm={handlePurgeTrainingData}
+        loading={maintenanceLoading}
+        title="Remover Registros de Treinamento"
+        description="Esta ação remove exclusivamente os registros fictícios de treinamento, preservando integralmente todos os produtos, clientes, estoques e pedidos reais da Agro Real."
+        confirmLabel="Confirmar Limpeza"
+      />
     </div>
   );
 };

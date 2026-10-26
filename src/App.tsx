@@ -5,7 +5,6 @@
 
 import React, { useState } from 'react';
 import { Toaster, toast } from 'sonner';
-import { LoginView } from './components/auth/LoginView';
 import { AppShell } from './components/layout/AppShell';
 import { OnboardingTour } from './components/onboarding/OnboardingTour';
 import { Button } from './components/ui/Primitives';
@@ -79,7 +78,7 @@ const WorkspaceRouter: React.FC = () => {
   const [cart, setCart] = useState<OrderCartLine[]>([]);
   const [tourReplayRequestId, setTourReplayRequestId] = useState<number>(0);
 
-  if (!authReady) {
+  if (!authReady || !session) {
     return (
       <div className="min-h-screen bg-[#f8faf9] flex flex-col items-center justify-center gap-3 p-6">
         <div className="w-8 h-8 rounded-full border-2 border-slate-300 border-t-[#14532d] animate-spin" />
@@ -88,10 +87,6 @@ const WorkspaceRouter: React.FC = () => {
         </p>
       </div>
     );
-  }
-
-  if (!session) {
-    return <LoginView />;
   }
 
   const effectiveSection: AppSection = canAccessSection(session.activeRole, activeSection)

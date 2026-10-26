@@ -5,7 +5,6 @@ import {
   Boxes,
   CheckCircle2,
   ClipboardCheck,
-  Database,
   PlusCircle,
   ShoppingCart,
 } from 'lucide-react';
@@ -19,7 +18,6 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { toast } from 'sonner';
 import {
   Button,
   ClassificationText,
@@ -42,7 +40,6 @@ import {
   UserRole,
 } from '../domain/types';
 import { formatCurrency, formatDateTimeBR } from '../lib/utils';
-import { seedDemoEnvironment } from '../services/demoSeedService';
 
 interface DashboardViewProps {
   onNavigate: (section: AppSection) => void;
@@ -53,7 +50,6 @@ type PeriodPreset = 'ALL' | '7D' | '30D' | 'MONTH';
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const {
     session,
-    isRealAdmin,
     dataLoading,
     products,
     visibleOrders,
@@ -62,7 +58,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   } = useApp();
 
   const [period, setPeriod] = useState<PeriodPreset>('ALL');
-  const [seeding, setSeeding] = useState(false);
 
   if (!session) return null;
 
@@ -145,18 +140,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const isDatabaseEmpty =
     products.length === 0 && visibleOrders.length === 0 && visibleClients.length === 0;
 
-  const handleLoadDemo = async () => {
-    setSeeding(true);
-    try {
-      await seedDemoEnvironment(session);
-      toast.success('Ambiente de demonstração ([EXEMPLO]) populado com sucesso.');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Falha ao carregar dados de demonstração.');
-    } finally {
-      setSeeding(false);
-    }
-  };
-
   const totalRealizedRevenueCents =
     metrics.billedOrdersValueCents + metrics.concludedSalesValueCents;
 
@@ -196,21 +179,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         </div>
       </div>
 
-      {/* Empty Database Onboarding Banner */}
+      {/* Empty Database Production Setup Card */}
       {!dataLoading && isDatabaseEmpty && (
         <div className="rounded-xl border border-slate-200 bg-white p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="space-y-1 max-w-2xl">
             <h2 className="text-base font-semibold text-slate-900 font-display">
-              Banco de dados pronto para operação comercial
+              Ambiente de produção pronto para operação comercial
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              O sistema está conectado ao banco persistente sem nenhum dado fictício pré-instalado.
-              Você pode iniciar cadastrando ou importando planilhas reais de produtos e clientes,
-              ou carregar um cenário completo identificado como <strong>[EXEMPLO]</strong> para
-              avaliar os 4 vendedores, classificações DeLaval / CRV Lagoa, reservas e faturamento.
+              Cadastre a equipe comercial e operacional, importe suas planilhas atuais de produtos e
+              clientes ou inicie o cadastro diretamente nos módulos abaixo.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {canAccessSection(session.activeRole, 'usuarios') && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => onNavigate('usuarios')}
+              >
+                Cadastrar Equipe
+              </Button>
+            )}
             {canAccessSection(session.activeRole, 'importacao') && (
               <Button
                 type="button"
@@ -220,10 +210,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                 Importar Planilhas Excel
               </Button>
             )}
-            {isRealAdmin && (
-              <Button type="button" onClick={handleLoadDemo} disabled={seeding}>
-                <Database className="w-4 h-4" />
-                {seeding ? 'Populando banco...' : 'Carregar Cenário [EXEMPLO]'}
+            {canAccessSection(session.activeRole, 'produtos') && (
+              <Button type="button" onClick={() => onNavigate('produtos')}>
+                Cadastrar Produtos
               </Button>
             )}
           </div>

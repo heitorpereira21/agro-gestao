@@ -173,6 +173,18 @@ describe('Tour Guiado Interativo — Adaptação por Permissões e Segurança', 
     expect(simulated?.userKey).toBe('sim_uid_abc_99_demo_stf_vend1');
     expect(simulated?.role).toBe(UserRole.VENDEDOR);
 
+    const prodOperator = resolveTourIdentity(
+      true,
+      makeSession({
+        authUid: 'demo_admin_agroreal',
+        activeStaffId: 'adm_agroreal_matriz',
+        activeRole: UserRole.ADMINISTRADOR,
+      }),
+      true
+    );
+    expect(prodOperator?.userKey).toBe('op_adm_agroreal_matriz');
+    expect(prodOperator?.isDemo).toBe(false);
+
     const demoSwitch = resolveTourIdentity(
       true,
       makeSession({

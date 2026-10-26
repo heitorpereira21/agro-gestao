@@ -1,15 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   BarChart3,
   Bell,
   Boxes,
   ClipboardCheck,
   Compass,
-  Database,
   FileSpreadsheet,
   LayoutDashboard,
-  LogOut,
   Menu,
   Package,
   PanelLeftClose,
@@ -24,7 +21,6 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { toast } from 'sonner';
 import { useApp } from '../../context/AppContext';
 import { canAccessSection } from '../../domain/permissions';
 import {
@@ -35,8 +31,7 @@ import {
   UserRole,
 } from '../../domain/types';
 import { cn } from '../../lib/utils';
-import { purgeDemoEnvironment, seedDemoEnvironment } from '../../services/demoSeedService';
-import { Button, ConfirmDialog, Modal } from '../ui/Primitives';
+import { Button, Modal } from '../ui/Primitives';
 
 interface NavItem {
   id: AppSection;
@@ -165,22 +160,18 @@ export const AppShell: React.FC<AppShellProps> = ({
   const {
     session,
     isRealAdmin,
-    isOpenDemoSession,
     simulatedIdentity,
     setSimulatedIdentity,
     staffDirectory,
     products,
     visibleOrders,
-    signInWithGoogle,
-    signOut,
+    settings,
   } = useApp();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [demoLoading, setDemoLoading] = useState(false);
-  const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
 
   if (!session) return null;
 
@@ -277,50 +268,35 @@ export const AppShell: React.FC<AppShellProps> = ({
     return list;
   }, [products, visibleOrders, session.activeRole]);
 
-  const hasDemoRecords = useMemo(
+  const primaryAdminStaff = useMemo(
     () =>
-      products.some((p) => p.isDemo) ||
-      visibleOrders.some((o) => o.isDemo) ||
-      staffDirectory.some((s) => s.isDemo),
-    [products, visibleOrders, staffDirectory]
+      staffDirectory.find(
+        (s) => s.active && !s.isDemo && s.role === UserRole.ADMINISTRADOR
+      ),
+    [staffDirectory]
   );
+
+  const selectableStaff = useMemo(
+    () =>
+      staffDirectory.filter(
+        (s) => s.active && (!primaryAdminStaff || s.id !== primaryAdminStaff.id)
+      ),
+    [staffDirectory, primaryAdminStaff]
+  );
+
+  const activeOperatorSelectValue = useMemo(() => {
+    if (!simulatedIdentity) return 'REAL_ADMIN';
+    if (primaryAdminStaff && simulatedIdentity.staffId === primaryAdminStaff.id) {
+      return 'REAL_ADMIN';
+    }
+    if (staffDirectory.some((s) => s.id === simulatedIdentity.staffId)) {
+      return simulatedIdentity.staffId;
+    }
+    return simulatedIdentity.role;
+  }, [simulatedIdentity, primaryAdminStaff, staffDirectory]);
 
   const currentNavMeta =
     ALL_NAV_ITEMS.find((i) => i.id === activeSection) ?? ALL_NAV_ITEMS[0];
-
-  const handleSeedDemo = async () => {
-    setDemoLoading(true);
-    try {
-      const summary = await seedDemoEnvironment(session);
-      if (summary.totalInserted > 0) {
-        toast.success(
-          `Demonstração comercial carregada: ${summary.totalInserted} registros gravados no banco (${summary.totalSkippedExisting} existentes preservados).`
-        );
-      } else {
-        toast.info(
-          `Base [DEMONSTRAÇÃO] já está íntegra no banco (${summary.totalSkippedExisting} registros verificados sem duplicação).`
-        );
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erro ao carregar dados de demonstração.');
-    } finally {
-      setDemoLoading(false);
-    }
-  };
-
-  const handlePurgeDemo = async () => {
-    setDemoLoading(true);
-    try {
-      const removed = await purgeDemoEnvironment();
-      setSimulatedIdentity(null);
-      setConfirmPurgeOpen(false);
-      toast.success(`${removed} registros de demonstração ([DEMONSTRAÇÃO]) removidos.`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erro ao remover dados de demonstração.');
-    } finally {
-      setDemoLoading(false);
-    }
-  };
 
   const handleRoleSwitch = (value: string) => {
     if (value === 'REAL_ADMIN') {
@@ -343,14 +319,14 @@ export const AppShell: React.FC<AppShellProps> = ({
       return;
     }
 
-    // Generic role fallback if staff directory is empty
     const roleEnum = value as UserRole;
     setSimulatedIdentity({
       role: roleEnum,
-      name: `Perfil ${ROLE_LABELS[roleEnum]} (Teste)`,
-      email: session.authEmail,
-      staffId: session.authUid,
-      maxDiscountBps: roleEnum === UserRole.VENDEDOR ? 800 : 0,
+      name: `Operador — ${ROLE_LABELS[roleEnum]}`,
+      email: `${roleEnum.toLowerCase()}@agroreal.com.br`,
+      staffId: `perfil_${roleEnum.toLowerCase()}`,
+      maxDiscountBps:
+        roleEnum === UserRole.VENDEDOR ? settings.defaultMaxSellerDiscountBps : 0,
     });
     if (!canAccessSection(roleEnum, activeSection)) {
       onNavigate('dashboard');
@@ -526,50 +502,36 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </header>
 
-        {/* Admin Workspace Toolbar (Below Header — Role Simulator & Demo/Deployment Controls) */}
+        {/* Operator Selector Bar (Direct Production Mode without Login) */}
         {isRealAdmin && (
-          <div className="bg-slate-100/90 border-b border-slate-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="bg-slate-100/90 border-b border-slate-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className="font-medium text-slate-700">Visão de Perfil:</span>
+              <span className="font-medium text-slate-700">Operador ativo:</span>
               <select
-                aria-label="Selecionar perfil operacional para visualização e teste"
-                value={
-                  !simulatedIdentity ||
-                  (isOpenDemoSession && simulatedIdentity.staffId === 'demo_stf_admin1')
-                    ? 'REAL_ADMIN'
-                    : staffDirectory.some((s) => s.id === simulatedIdentity.staffId)
-                      ? simulatedIdentity.staffId
-                      : simulatedIdentity.role
-                }
+                aria-label="Selecionar operador ativo no sistema"
+                value={activeOperatorSelectValue}
                 onChange={(e) => handleRoleSwitch(e.target.value)}
                 className="min-h-[34px] rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900 focus:border-[#14532d] focus:outline-none"
               >
                 <option value="REAL_ADMIN">
-                  {isOpenDemoSession
-                    ? 'Administrador — Henrique Almeida [DEMONSTRAÇÃO] (ADM-01)'
-                    : 'Administrador Completo (Minha Conta)'}
+                  {primaryAdminStaff
+                    ? `Administrador — ${primaryAdminStaff.name} (${primaryAdminStaff.staffCode})`
+                    : 'Administração Geral — Agro Real'}
                 </option>
-                {staffDirectory.filter(
-                  (s) => s.active && (!isOpenDemoSession || s.id !== 'demo_stf_admin1')
-                ).length > 0 ? (
+                {selectableStaff.length > 0 && (
                   <optgroup label="Equipe e Vendedores Cadastrados">
-                    {staffDirectory
-                      .filter(
-                        (s) => s.active && (!isOpenDemoSession || s.id !== 'demo_stf_admin1')
-                      )
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {ROLE_LABELS[s.role]} — {s.name} ({s.staffCode})
-                        </option>
-                      ))}
-                  </optgroup>
-                ) : (
-                  <optgroup label="Perfis Padrão">
-                    <option value={UserRole.VENDEDOR}>Simular Perfil Vendedor</option>
-                    <option value={UserRole.ESTOQUISTA}>Simular Perfil Estoquista</option>
-                    <option value={UserRole.FATURAMENTO}>Simular Perfil Faturamento</option>
+                    {selectableStaff.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {ROLE_LABELS[s.role]} — {s.name} ({s.staffCode})
+                      </option>
+                    ))}
                   </optgroup>
                 )}
+                <optgroup label="Perfis Operacionais">
+                  <option value={UserRole.VENDEDOR}>Perfil Vendedor Comercial</option>
+                  <option value={UserRole.ESTOQUISTA}>Perfil Estoquista</option>
+                  <option value={UserRole.FATURAMENTO}>Perfil Faturamento</option>
+                </optgroup>
               </select>
               {session.isSimulatingRole && (
                 <button
@@ -577,36 +539,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                   onClick={() => setSimulatedIdentity(null)}
                   className="text-xs font-semibold text-[#14532d] hover:underline cursor-pointer"
                 >
-                  Voltar ao Administrador
+                  Voltar à Administração Geral
                 </button>
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              {!hasDemoRecords ? (
-                <button
-                  type="button"
-                  disabled={demoLoading}
-                  onClick={handleSeedDemo}
-                  className="min-h-[32px] inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-                >
-                  <Database className="w-3.5 h-3.5 text-[#14532d]" />
-                  {demoLoading
-                    ? 'Sincronizando demonstração...'
-                    : 'Carregar Dados de Demonstração [DEMONSTRAÇÃO]'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={demoLoading}
-                  onClick={() => setConfirmPurgeOpen(true)}
-                  className="min-h-[32px] inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  Modo Demonstração Ativo ([DEMONSTRAÇÃO]) · Limpar para Implantação Real
-                </button>
-              )}
-            </div>
+            <span className="hidden md:inline text-slate-500">
+              Unidade Matriz · Rodovia BR-040, KM 794 — Juiz de Fora/MG
+            </span>
           </div>
         )}
 
@@ -761,11 +701,11 @@ export const AppShell: React.FC<AppShellProps> = ({
         )}
       </Modal>
 
-      {/* User Profile & Sign Out Modal */}
+      {/* Active Operator Profile Modal */}
       <Modal
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
-        title="Perfil e Sessão Ativa"
+        title="Perfil e Operador Ativo"
         maxWidthClass="max-w-md"
       >
         <div className="space-y-4 text-sm">
@@ -773,20 +713,51 @@ export const AppShell: React.FC<AppShellProps> = ({
             <p className="text-xs text-slate-500">Operador em uso</p>
             <p className="font-semibold text-slate-900">{session.activeName}</p>
             <p className="text-xs text-slate-600">
-              Função: <strong>{ROLE_LABELS[session.activeRole]}</strong> · E-mail:{' '}
+              Função: <strong>{ROLE_LABELS[session.activeRole]}</strong> · Contato:{' '}
               <span className="font-mono">{session.activeEmail}</span>
             </p>
           </div>
+
+          {isRealAdmin && (
+            <div className="pt-3 border-t border-slate-200 space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700">
+                Alternar operador ativo
+              </label>
+              <select
+                aria-label="Alternar operador ativo"
+                value={activeOperatorSelectValue}
+                onChange={(e) => handleRoleSwitch(e.target.value)}
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 focus:border-[#14532d] focus:outline-none"
+              >
+                <option value="REAL_ADMIN">
+                  {primaryAdminStaff
+                    ? `Administrador — ${primaryAdminStaff.name} (${primaryAdminStaff.staffCode})`
+                    : 'Administração Geral — Agro Real'}
+                </option>
+                {selectableStaff.length > 0 && (
+                  <optgroup label="Equipe e Vendedores Cadastrados">
+                    {selectableStaff.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {ROLE_LABELS[s.role]} — {s.name} ({s.staffCode})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Perfis Operacionais">
+                  <option value={UserRole.VENDEDOR}>Perfil Vendedor Comercial</option>
+                  <option value={UserRole.ESTOQUISTA}>Perfil Estoquista</option>
+                  <option value={UserRole.FATURAMENTO}>Perfil Faturamento</option>
+                </optgroup>
+              </select>
+            </div>
+          )}
+
           <div className="pt-3 border-t border-slate-200 text-xs text-slate-600 space-y-1">
-            <p>Unidade: Agro Real Comércio e Representação Agropecuária</p>
-            <p>Localização: Rodovia BR-040, KM 794, Juiz de Fora — MG</p>
+            <p>Unidade: {settings.companyName}</p>
+            <p>Localização: {settings.address}</p>
             <p>Alçada máxima de desconto: {(session.maxDiscountBps / 100).toFixed(1)}%</p>
-            {isOpenDemoSession && (
-              <p className="text-emerald-800 font-medium pt-1">
-                Acesso direto para demonstração ativo (login obrigatório temporariamente desativado).
-              </p>
-            )}
           </div>
+
           {onRestartTour && (
             <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
               <div className="text-xs text-slate-600">
@@ -807,66 +778,28 @@ export const AppShell: React.FC<AppShellProps> = ({
               </Button>
             </div>
           )}
+
           <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <Button type="button" variant="outline" onClick={() => setProfileOpen(false)}>
-              Fechar
-            </Button>
-            {isOpenDemoSession ? (
-              <div className="flex items-center gap-2">
-                {session.isSimulatingRole && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      setSimulatedIdentity(null);
-                      setProfileOpen(false);
-                    }}
-                  >
-                    Voltar ao Administrador
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await signInWithGoogle();
-                      setProfileOpen(false);
-                    } catch (err) {
-                      toast.error(
-                        err instanceof Error ? err.message : 'Não foi possível autenticar com Google.'
-                      );
-                    }
-                  }}
-                >
-                  Vincular Conta Google (Opcional)
-                </Button>
-              </div>
-            ) : (
+            {session.isSimulatingRole ? (
               <Button
                 type="button"
-                variant="destructive"
-                onClick={async () => {
+                variant="outline"
+                onClick={() => {
+                  setSimulatedIdentity(null);
                   setProfileOpen(false);
-                  await signOut();
                 }}
               >
-                <LogOut className="w-4 h-4" />
-                Encerrar Sessão
+                Voltar à Administração Geral
               </Button>
+            ) : (
+              <span />
             )}
+            <Button type="button" onClick={() => setProfileOpen(false)}>
+              Fechar
+            </Button>
           </div>
         </div>
       </Modal>
-
-      <ConfirmDialog
-        open={confirmPurgeOpen}
-        onClose={() => setConfirmPurgeOpen(false)}
-        onConfirm={handlePurgeDemo}
-        loading={demoLoading}
-        title="Limpar Ambiente de Demonstração ([DEMONSTRAÇÃO])"
-        description="Esta ação removerá apenas os registros fictícios marcados como [DEMONSTRAÇÃO] (usuários demo, produtos demo, clientes demo, movimentações demo e pedidos demo), preservando integralmente todos os cadastros reais da Agro Real. Deseja prosseguir?"
-        confirmLabel="Remover Dados [DEMONSTRAÇÃO]"
-      />
     </div>
   );
 };

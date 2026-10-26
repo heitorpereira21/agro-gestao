@@ -485,9 +485,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const session: ActingSession | null = useMemo(() => {
     if (!authReady) return null;
 
-    // Open Demonstration Mode (login gate disabled as requested)
+    // Direct Production Mode without Login
     if (!firebaseUser) {
-      if (simulatedIdentity) {
+      const primaryAdminStaff = staffDirectory.find(
+        (s) => s.active && !s.isDemo && s.role === UserRole.ADMINISTRADOR
+      );
+
+      const defaultAdminId = primaryAdminStaff?.id ?? 'adm_agroreal_matriz';
+
+      if (simulatedIdentity && simulatedIdentity.staffId !== defaultAdminId) {
         return {
           authUid: DEMO_WORKSPACE_UID,
           authEmail: BOOTSTRAPPED_ADMIN_EMAIL,
@@ -501,16 +507,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
 
-      const demoAdminStaff = staffDirectory.find((s) => s.id === 'demo_stf_admin1');
       return {
         authUid: DEMO_WORKSPACE_UID,
         authEmail: BOOTSTRAPPED_ADMIN_EMAIL,
         isRealAdmin: true,
         activeRole: UserRole.ADMINISTRADOR,
-        activeName: demoAdminStaff?.name ?? 'Henrique Almeida [DEMONSTRAÇÃO]',
-        activeEmail: demoAdminStaff?.email ?? 'admin.demo@exemplo-agroreal.local',
-        activeStaffId: demoAdminStaff?.id ?? 'demo_stf_admin1',
-        maxDiscountBps: 5000,
+        activeName: primaryAdminStaff?.name ?? 'Administração Agro Real',
+        activeEmail: primaryAdminStaff?.email ?? 'comercial@agroreal.com.br',
+        activeStaffId: defaultAdminId,
+        maxDiscountBps: primaryAdminStaff?.maxDiscountBps ?? 5000,
         isSimulatingRole: false,
       };
     }
