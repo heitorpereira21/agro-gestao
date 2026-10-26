@@ -1,0 +1,450 @@
+{
+  "entities": {
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Explicit server-side administrator marker document keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedByUid", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-PII operational profile for an authenticated Agro Real user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["ADMINISTRADOR", "VENDEDOR", "ESTOQUISTA", "FATURAMENTO"] },
+        "sellerCode": { "type": "string", "maxLength": 32 },
+        "region": { "type": "string", "maxLength": 100 },
+        "commissionRateBps": { "type": "integer" },
+        "maxDiscountBps": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "sellerCode", "region", "commissionRateBps", "maxDiscountBps", "active", "isDemo", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII subcollection document for user contact details.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "phone", "notes", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Pre-registered team member or seller managed by the Administrator.",
+      "type": "object",
+      "properties": {
+        "staffCode": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["ADMINISTRADOR", "VENDEDOR", "ESTOQUISTA", "FATURAMENTO"] },
+        "region": { "type": "string", "maxLength": 100 },
+        "maxDiscountBps": { "type": "integer" },
+        "linkedUid": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffCode", "name", "email", "phone", "role", "region", "maxDiscountBps", "linkedUid", "active", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Authorized supplier, commercial representation principal, or third-party billing partner.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "tradeName": { "type": "string", "maxLength": 140 },
+        "cnpj": { "type": "string", "maxLength": 24 },
+        "relationshipType": { "type": "string", "enum": ["REVENDEDOR_AUTORIZADO", "REPRESENTACAO_COMERCIAL", "FORNECEDOR_PADRAO", "FATURAMENTO_DIRETO"] },
+        "contactName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 160 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 2 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "tradeName", "cnpj", "relationshipType", "contactName", "phone", "email", "city", "state", "notes", "active", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Commercial catalog product with operational classification and real-time stock counters.",
+      "type": "object",
+      "properties": {
+        "internalCode": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "sku": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "brand": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "barcode": { "type": "string", "maxLength": 60 },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "salePriceCents": { "type": "integer" },
+        "operationalClassification": { "type": "string", "enum": ["ESTOQUE_PROPRIO", "SOB_ENCOMENDA", "REPRESENTACAO", "TERCEIRO"] },
+        "stockInitialized": { "type": "boolean" },
+        "physicalStock": { "type": "integer" },
+        "secondaryWarehouseStock": { "type": "integer" },
+        "reservedStock": { "type": "integer" },
+        "availableStock": { "type": "integer" },
+        "minStock": { "type": "integer" },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 140 },
+        "commercialInfo": { "type": "string", "maxLength": 500 },
+        "internalNotes": { "type": "string", "maxLength": 500 },
+        "maxDiscountBps": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["internalCode", "sku", "name", "description", "category", "brand", "unit", "barcode", "imageUrl", "salePriceCents", "operationalClassification", "stockInitialized", "physicalStock", "secondaryWarehouseStock", "reservedStock", "availableStock", "minStock", "supplierId", "supplierName", "commercialInfo", "internalNotes", "maxDiscountBps", "active", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ProductCost": {
+      "title": "ProductCost",
+      "description": "Restricted acquisition cost document accessible exclusively by Administrators.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "costPriceCents": { "type": "integer" },
+        "lastPurchaseDoc": { "type": "string", "maxLength": 80 },
+        "internalMarginNotes": { "type": "string", "maxLength": 300 },
+        "isDemo": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "costPriceCents", "lastPurchaseDoc", "internalMarginNotes", "isDemo", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Rural producer, farm, cooperative, or agribusiness client record.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "tradeName": { "type": "string", "maxLength": 160 },
+        "documentType": { "type": "string", "enum": ["CPF", "CNPJ", "ISENTO"] },
+        "documentNumber": { "type": "string", "maxLength": 24 },
+        "stateRegistration": { "type": "string", "maxLength": 30 },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "whatsapp": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "state": { "type": "string", "minLength": 2, "maxLength": 2 },
+        "commercialInfo": { "type": "string", "maxLength": 500 },
+        "allowedPaymentTerms": { "type": "array" },
+        "creditLimitCents": { "type": "integer" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "sellerStaffId": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "sellerEmail": { "type": "string", "maxLength": 160 },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "tradeName", "documentType", "documentNumber", "stateRegistration", "contactName", "phone", "whatsapp", "email", "address", "city", "state", "commercialInfo", "allowedPaymentTerms", "creditLimitCents", "notes", "sellerStaffId", "sellerName", "sellerEmail", "active", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Commercial sales order header with operational routing and billing state.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "clientDocument": { "type": "string", "maxLength": 24 },
+        "clientCityState": { "type": "string", "maxLength": 120 },
+        "sellerStaffId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sellerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "sellerEmail": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["RASCUNHO", "ENVIADO", "EM_ANALISE", "AGUARDANDO_DISPONIBILIDADE", "AGUARDANDO_FATURAMENTO", "FATURADO", "CONCLUIDO", "RECUSADO", "CANCELADO"] },
+        "billingRoute": { "type": "string", "enum": ["AGRO_REAL", "REPRESENTACAO_DIRETA", "TERCEIRO_FORNECEDOR", "MISTO"] },
+        "itemCount": { "type": "integer" },
+        "subtotalCents": { "type": "integer" },
+        "discountCents": { "type": "integer" },
+        "discountReason": { "type": "string", "maxLength": 200 },
+        "totalCents": { "type": "integer" },
+        "paymentTerms": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "billingNotes": { "type": "string", "maxLength": 1000 },
+        "returnReason": { "type": "string", "maxLength": 500 },
+        "fiscalDocNumber": { "type": "string", "maxLength": 60 },
+        "fiscalDocKey": { "type": "string", "maxLength": 60 },
+        "externalPartnerRef": { "type": "string", "maxLength": 80 },
+        "billedAtIso": { "type": "string", "maxLength": 40 },
+        "billedByName": { "type": "string", "maxLength": 120 },
+        "stockReserved": { "type": "boolean" },
+        "stockDeducted": { "type": "boolean" },
+        "hasOwnStockItems": { "type": "boolean" },
+        "hasOnDemandItems": { "type": "boolean" },
+        "hasRepresentationItems": { "type": "boolean" },
+        "hasThirdPartyItems": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNumber", "clientId", "clientName", "clientDocument", "clientCityState", "sellerStaffId", "sellerName", "sellerEmail", "status", "billingRoute", "itemCount", "subtotalCents", "discountCents", "discountReason", "totalCents", "paymentTerms", "notes", "billingNotes", "returnReason", "fiscalDocNumber", "fiscalDocKey", "externalPartnerRef", "billedAtIso", "billedByName", "stockReserved", "stockDeducted", "hasOwnStockItems", "hasOnDemandItems", "hasRepresentationItems", "hasThirdPartyItems", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Individual line item of a commercial order preserving historical price and classification.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "productSku": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "productName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 80 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "operationalClassification": { "type": "string", "enum": ["ESTOQUE_PROPRIO", "SOB_ENCOMENDA", "REPRESENTACAO", "TERCEIRO"] },
+        "quantity": { "type": "integer" },
+        "unitPriceCents": { "type": "integer" },
+        "discountCents": { "type": "integer" },
+        "lineTotalCents": { "type": "integer" },
+        "reservedQty": { "type": "integer" },
+        "fulfillmentStatus": { "type": "string", "enum": ["PENDENTE", "RESERVADO", "AGUARDANDO_COMPRA", "ENCAMINHADO_REPRESENTADA", "ENCAMINHADO_TERCEIRO", "FATURADO", "ENTREGUE", "CANCELADO"] },
+        "supplierName": { "type": "string", "maxLength": 140 },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "orderNumber", "productId", "productCode", "productSku", "productName", "category", "brand", "unit", "operationalClassification", "quantity", "unitPriceCents", "discountCents", "lineTotalCents", "reservedQty", "fulfillmentStatus", "supplierName", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "OrderHistoryEntry": {
+      "title": "OrderHistoryEntry",
+      "description": "Immutable transition record for an order status or billing update.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "previousStatus": { "type": "string", "maxLength": 40 },
+        "newStatus": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "actionLabel": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "justification": { "type": "string", "maxLength": 500 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "actorRole": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "orderNumber", "previousStatus", "newStatus", "actionLabel", "justification", "actorUid", "actorName", "actorRole", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable ledger entry recording physical stock, reservations, transfers, or inventory adjustments.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "productName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "movementType": { "type": "string", "enum": ["ESTOQUE_INICIAL", "ENTRADA_RECEBIMENTO", "SAIDA_FATURAMENTO", "SAIDA_AUTORIZADA", "RESERVA_PEDIDO", "LIBERACAO_RESERVA", "TRANSFERENCIA_DEPOSITO", "AJUSTE_INVENTARIO"] },
+        "warehouseOrigin": { "type": "string", "maxLength": 60 },
+        "warehouseDestination": { "type": "string", "maxLength": 60 },
+        "quantity": { "type": "integer" },
+        "previousPhysical": { "type": "integer" },
+        "resultingPhysical": { "type": "integer" },
+        "previousReserved": { "type": "integer" },
+        "resultingReserved": { "type": "integer" },
+        "previousAvailable": { "type": "integer" },
+        "resultingAvailable": { "type": "integer" },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderNumber": { "type": "string", "maxLength": 32 },
+        "referenceDoc": { "type": "string", "maxLength": 80 },
+        "justification": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "actorRole": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productCode", "productName", "category", "unit", "movementType", "warehouseOrigin", "warehouseDestination", "quantity", "previousPhysical", "resultingPhysical", "previousReserved", "resultingReserved", "previousAvailable", "resultingAvailable", "orderId", "orderNumber", "referenceDoc", "justification", "actorUid", "actorName", "actorRole", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and operational audit trail entry.",
+      "type": "object",
+      "properties": {
+        "module": { "type": "string", "enum": ["AUTENTICACAO", "USUARIOS", "PRODUTOS", "ESTOQUE", "CLIENTES", "PEDIDOS", "FATURAMENTO", "IMPORTACAO", "CONFIGURACAO"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "entityType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "changeDetails": { "type": "string", "maxLength": 1000 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorRole": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["module", "action", "entityType", "entityId", "summary", "changeDetails", "actorUid", "actorName", "actorEmail", "actorRole", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "OperationalSettings": {
+      "title": "OperationalSettings",
+      "description": "Global operational parameters for Agro Real Comércio e Representação Agropecuária.",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "tradeRepresentationNotes": { "type": "string", "maxLength": 500 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 240 },
+        "allowNegativeStock": { "type": "boolean" },
+        "enableMultiWarehouse": { "type": "boolean" },
+        "requireFiscalDocForBilling": { "type": "boolean" },
+        "defaultMaxSellerDiscountBps": { "type": "integer" },
+        "defaultPaymentTerms": { "type": "array" },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyName", "tradeRepresentationNotes", "phone", "address", "allowNegativeStock", "enableMultiWarehouse", "requireFiscalDocForBilling", "defaultMaxSellerDiscountBps", "defaultPaymentTerms", "updatedByName", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "OnboardingProgress": {
+      "title": "OnboardingProgress",
+      "description": "Persistent per-user guided onboarding tour state, current step resumption, and completion/dismissal status.",
+      "type": "object",
+      "properties": {
+        "userKey": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "roleSnapshot": { "type": "string", "enum": ["ADMINISTRADOR", "VENDEDOR", "ESTOQUISTA", "FATURAMENTO"] },
+        "status": { "type": "string", "enum": ["IN_PROGRESS", "COMPLETED", "DISMISSED"] },
+        "currentStepId": { "type": "string", "maxLength": 64 },
+        "currentStepIndex": { "type": "integer" },
+        "totalSteps": { "type": "integer" },
+        "startedCount": { "type": "integer" },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "startedAtIso": { "type": "string", "maxLength": 40 },
+        "completedAtIso": { "type": "string", "maxLength": 40 },
+        "dismissedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userKey", "ownerUid", "staffId", "roleSnapshot", "status",
+        "currentStepId", "currentStepIndex", "totalSteps", "startedCount",
+        "isDemo", "authorizedEmails", "createdByUid", "startedAtIso",
+        "completedAtIso", "dismissedAtIso", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Administrator UID registry."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Operational user profile documents keyed by UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII subcollection for user contact data."
+    },
+    "/staff_directory/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Admin-managed directory of sellers, stockists, and billing staff."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Suppliers and commercial representation principals."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Product catalog and real-time inventory counters."
+    },
+    "/product_costs/{productId}": {
+      "schema": { "$ref": "#/entities/ProductCost" },
+      "description": "Restricted acquisition cost records accessible only to Administrators."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Client records associated with authorized sellers."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Sales orders created by sellers and processed by stock/billing."
+    },
+    "/order_items/{itemId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Order line items preserving confirmed price and classification."
+    },
+    "/order_history/{historyId}": {
+      "schema": { "$ref": "#/entities/OrderHistoryEntry" },
+      "description": "Order status transition audit trail."
+    },
+    "/stock_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Immutable inventory ledger of receipts, exits, reservations, transfers, and adjustments."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable system-wide security and operational audit logs."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/OperationalSettings" },
+      "description": "Global operational settings for Agro Real."
+    },
+    "/onboarding_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/OnboardingProgress" },
+      "description": "Per-user interactive onboarding tour progress and resumption state."
+    }
+  }
+}

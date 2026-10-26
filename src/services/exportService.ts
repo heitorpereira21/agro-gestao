@@ -1,0 +1,326 @@
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
+import {
+  BILLING_ROUTE_LABELS,
+  CLASSIFICATION_LABELS,
+  Client,
+  MOVEMENT_TYPE_LABELS,
+  ORDER_STATUS_LABELS,
+  Order,
+  OrderItem,
+  Product,
+  StockMovement,
+} from '../domain/types';
+import { formatCurrency, formatDateTimeBR } from '../lib/utils';
+
+export function exportRowsToExcel(
+  sheetName: string,
+  fileName: string,
+  rows: Record<string, string | number | boolean>[]
+): void {
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, sheetName.slice(0, 31));
+  XLSX.writeFile(workbook, `${fileName}.xlsx`);
+}
+
+export function exportRowsToCsv(
+  fileName: string,
+  rows: Record<string, string | number | boolean>[]
+): void {
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const csv = XLSX.utils.sheet_to_csv(worksheet, { FS: ';' });
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${fileName}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export async function parseSpreadsheetFile(file: File): Promise<Record<string, unknown>[]> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) return [];
+  const sheet = workbook.Sheets[firstSheetName];
+  return XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+}
+
+export function downloadImportTemplate(kind: 'PRODUTOS' | 'CLIENTES' | 'ESTOQUE_INICIAL'): void {
+  if (kind === 'PRODUTOS') {
+    exportRowsToExcel('Modelo_Produtos', 'modelo_importacao_produtos_agro_real', [
+      {
+        codigo_interno: 'DLV-101',
+        sku: 'SKU-DLV-101',
+        nome_comercial: 'Mangueira Dupla de Pulsação 15m',
+        categoria: 'Peças de Ordenha',
+        marca: 'DeLaval',
+        unidade: 'MT',
+        preco_venda: '185,00',
+        custo_aquisicao: '112,00',
+        estoque_minimo: 10,
+        classificacao: 'ESTOQUE_PROPRIO',
+        fornecedor: 'DeLaval Ltda',
+        codigo_barras: '7891000200019',
+        descricao: 'Mangueira flexível para pulsação pneumática ou eletrônica',
+      },
+      {
+        codigo_interno: 'CRV-205',
+        sku: 'SKU-CRV-205',
+        nome_comercial: 'Sêmen Bovino Girolando Provado',
+        categoria: 'Genética e Reprodução',
+        marca: 'CRV Lagoa',
+        unidade: 'DS',
+        preco_venda: '92,00',
+        custo_aquisicao: '0,00',
+        estoque_minimo: 0,
+        classificacao: 'REPRESENTACAO',
+        fornecedor: 'CRV Lagoa',
+        codigo_barras: '',
+        descricao: 'Comercialização por representação comercial',
+      },
+    ]);
+    return;
+  }
+
+  if (kind === 'CLIENTES') {
+    exportRowsToExcel('Modelo_Clientes', 'modelo_importacao_clientes_agro_real', [
+      {
+        codigo: 'CLI-101',
+        nome_razao_social: 'Fazenda Boa Vista Agropecuária Ltda',
+        nome_propriedade: 'Fazenda Boa Vista',
+        tipo_documento: 'CNPJ',
+        cpf_cnpj: '12.345.678/0001-90',
+        telefone: '(32) 3215-0000',
+        whatsapp: '(32) 99911-0000',
+        email: 'contato@fazendaboavista.exemplo.br',
+        endereco: 'Estrada Rural KM 5',
+        municipio: 'Juiz de Fora',
+        uf: 'MG',
+        condicoes_pagamento: 'À Vista PIX/Transferência; Boleto 30 dias',
+        limite_credito: '35000,00',
+        email_vendedor: '',
+      },
+    ]);
+    return;
+  }
+
+  exportRowsToExcel('Modelo_Estoque_Inicial', 'modelo_implantacao_estoque_inicial_agro_real', [
+    {
+      codigo_interno: 'DLV-101',
+      saldo_fisico_conferido: 25,
+      documento_referencia: 'CONTAGEM-FISICA-001',
+      justificativa: 'Implantação do estoque inicial após conferência física no galpão BR-040',
+    },
+  ]);
+}
+
+export function exportProductsWorkbook(products: Product[], format: 'xlsx' | 'csv' = 'xlsx'): void {
+  const rows = products.map((p) => ({
+    Codigo_Interno: p.internalCode,
+    SKU: p.sku,
+    Nome_Comercial: p.name,
+    Categoria: p.category,
+    Marca: p.brand,
+    Unidade: p.unit,
+    Classificacao_Operacional: CLASSIFICATION_LABELS[p.operationalClassification],
+    Preco_Venda_BRL: formatCurrency(p.salePriceCents),
+    Estoque_Inicializado: p.stockInitialized ? 'Sim' : 'Não',
+    Saldo_Fisico_Matriz: p.physicalStock,
+    Reservado: p.reservedStock,
+    Saldo_Disponivel: p.availableStock,
+    Estoque_Minimo: p.minStock,
+    Fornecedor: p.supplierName,
+    Ativo: p.active ? 'Ativo' : 'Inativo',
+  }));
+  if (format === 'csv') {
+    exportRowsToCsv('catalogo_e_estoque_agro_real', rows);
+  } else {
+    exportRowsToExcel('Produtos_Estoque', 'catalogo_e_estoque_agro_real', rows);
+  }
+}
+
+export function exportOrdersWorkbook(orders: Order[], format: 'xlsx' | 'csv' = 'xlsx'): void {
+  const rows = orders.map((o) => ({
+    Numero_Pedido: o.orderNumber,
+    Data_Criacao: formatDateTimeBR(o.createdAt),
+    Cliente: o.clientName,
+    Documento_Cliente: o.clientDocument,
+    Municipio_UF: o.clientCityState,
+    Vendedor: o.sellerName,
+    Status: ORDER_STATUS_LABELS[o.status],
+    Fluxo_Faturamento: BILLING_ROUTE_LABELS[o.billingRoute],
+    Condicao_Pagamento: o.paymentTerms,
+    Subtotal_BRL: formatCurrency(o.subtotalCents),
+    Desconto_BRL: formatCurrency(o.discountCents),
+    Total_Liquido_BRL: formatCurrency(o.totalCents),
+    Documento_Fiscal: o.fiscalDocNumber || '—',
+    Protocolo_Representada: o.externalPartnerRef || '—',
+    Data_Faturamento: o.billedAtIso ? formatDateTimeBR(o.billedAtIso) : '—',
+  }));
+  if (format === 'csv') {
+    exportRowsToCsv('pedidos_comerciais_agro_real', rows);
+  } else {
+    exportRowsToExcel('Pedidos', 'pedidos_comerciais_agro_real', rows);
+  }
+}
+
+export function exportMovementsWorkbook(
+  movements: StockMovement[],
+  format: 'xlsx' | 'csv' = 'xlsx'
+): void {
+  const rows = movements.map((m) => ({
+    Data_Hora: formatDateTimeBR(m.createdAt),
+    Codigo_Produto: m.productCode,
+    Produto: m.productName,
+    Tipo_Operacao: MOVEMENT_TYPE_LABELS[m.movementType],
+    Quantidade: m.quantity,
+    Unidade: m.unit,
+    Fisico_Anterior: m.previousPhysical,
+    Fisico_Resultante: m.resultingPhysical,
+    Reservado_Anterior: m.previousReserved,
+    Reservado_Resultante: m.resultingReserved,
+    Disponivel_Resultante: m.resultingAvailable,
+    Pedido_Relacionado: m.orderNumber || '—',
+    Documento_Referencia: m.referenceDoc || '—',
+    Responsavel: m.actorName,
+    Justificativa: m.justification,
+  }));
+  if (format === 'csv') {
+    exportRowsToCsv('historico_movimentacoes_estoque_agro_real', rows);
+  } else {
+    exportRowsToExcel('Movimentacoes', 'historico_movimentacoes_estoque_agro_real', rows);
+  }
+}
+
+export function exportClientsWorkbook(clients: Client[]): void {
+  const rows = clients.map((c) => ({
+    Codigo: c.code,
+    Nome_Razao_Social: c.name,
+    Propriedade_Fantasia: c.tradeName,
+    Tipo_Doc: c.documentType,
+    Documento: c.documentNumber,
+    Telefone: c.phone,
+    WhatsApp: c.whatsapp,
+    Municipio: c.city,
+    UF: c.state,
+    Vendedor_Responsavel: c.sellerName,
+    Limite_Credito_BRL: formatCurrency(c.creditLimitCents),
+    Status: c.active ? 'Ativo' : 'Inativo',
+  }));
+  exportRowsToExcel('Clientes', 'carteira_clientes_agro_real', rows);
+}
+
+/**
+ * Generates a clean corporate PDF order summary or managerial report for Agro Real.
+ */
+export function generateOrderPdf(order: Order, items: OrderItem[]): void {
+  const docPdf = new jsPDF();
+
+  docPdf.setFontSize(14);
+  docPdf.setTextColor(20, 83, 45);
+  docPdf.text('AGRO REAL COMÉRCIO E REPRESENTAÇÃO AGROPECUÁRIA', 14, 18);
+
+  docPdf.setFontSize(9);
+  docPdf.setTextColor(71, 85, 105);
+  docPdf.text('Revendedor Autorizado DELAVAL · Representante Comercial CRV LAGOA', 14, 24);
+  docPdf.text('Rodovia BR-040, KM 794, Juiz de Fora — MG · Tel: (32) 99955-8451', 14, 29);
+
+  docPdf.setDrawColor(203, 213, 225);
+  docPdf.line(14, 33, 196, 33);
+
+  docPdf.setFontSize(11);
+  docPdf.setTextColor(15, 23, 42);
+  docPdf.text(`ESPELHO DE PEDIDO: ${order.orderNumber}`, 14, 41);
+
+  docPdf.setFontSize(9);
+  docPdf.text(`Status: ${ORDER_STATUS_LABELS[order.status]}`, 14, 48);
+  docPdf.text(`Fluxo Operacional: ${BILLING_ROUTE_LABELS[order.billingRoute]}`, 105, 48);
+  docPdf.text(`Cliente: ${order.clientName} (${order.clientDocument || 'Isento'})`, 14, 54);
+  docPdf.text(`Localidade: ${order.clientCityState}`, 14, 60);
+  docPdf.text(`Vendedor: ${order.sellerName}`, 105, 60);
+  docPdf.text(`Condição Comercial: ${order.paymentTerms}`, 14, 66);
+  docPdf.text(`Emissão: ${formatDateTimeBR(order.createdAt)}`, 105, 66);
+
+  autoTable(docPdf, {
+    startY: 73,
+    head: [['Código', 'Produto', 'Classificação', 'Qtd', 'Unitário', 'Desc.', 'Total']],
+    body: items.map((i) => [
+      i.productCode,
+      i.productName,
+      CLASSIFICATION_LABELS[i.operationalClassification],
+      `${i.quantity} ${i.unit}`,
+      formatCurrency(i.unitPriceCents),
+      formatCurrency(i.discountCents),
+      formatCurrency(i.lineTotalCents),
+    ]),
+    headStyles: { fillColor: [20, 83, 45] },
+    styles: { fontSize: 8 },
+  });
+
+  const finalY = (docPdf as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120;
+  docPdf.setFontSize(10);
+  docPdf.text(`Subtotal: ${formatCurrency(order.subtotalCents)}`, 135, finalY + 10);
+  docPdf.text(`Descontos: ${formatCurrency(order.discountCents)}`, 135, finalY + 16);
+  docPdf.setFontSize(11);
+  docPdf.text(`TOTAL LÍQUIDO: ${formatCurrency(order.totalCents)}`, 135, finalY + 23);
+
+  if (order.fiscalDocNumber || order.externalPartnerRef) {
+    docPdf.setFontSize(9);
+    docPdf.text(
+      `Registro Faturamento — NF: ${order.fiscalDocNumber || '—'} · Protocolo Parceiro: ${order.externalPartnerRef || '—'}`,
+      14,
+      finalY + 32
+    );
+  }
+
+  docPdf.save(`pedido_${order.orderNumber}.pdf`);
+}
+
+export function generateManagerialReportPdf(params: {
+  title: string;
+  periodLabel: string;
+  headers: string[];
+  rows: (string | number)[][];
+  summaryFooter?: string;
+}): void {
+  const docPdf = new jsPDF();
+  docPdf.setFontSize(13);
+  docPdf.setTextColor(20, 83, 45);
+  docPdf.text('AGRO REAL GESTÃO — RELATÓRIO GERENCIAL', 14, 18);
+
+  docPdf.setFontSize(10);
+  docPdf.setTextColor(15, 23, 42);
+  docPdf.text(params.title, 14, 25);
+
+  docPdf.setFontSize(8.5);
+  docPdf.setTextColor(71, 85, 105);
+  docPdf.text(
+    `Período/Filtro: ${params.periodLabel} · Gerado em ${formatDateTimeBR(new Date())}`,
+    14,
+    31
+  );
+
+  autoTable(docPdf, {
+    startY: 36,
+    head: [params.headers],
+    body: params.rows.map((r) => r.map((cell) => String(cell))),
+    headStyles: { fillColor: [20, 83, 45] },
+    styles: { fontSize: 8 },
+  });
+
+  if (params.summaryFooter) {
+    const finalY =
+      (docPdf as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 150;
+    docPdf.setFontSize(9.5);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(params.summaryFooter, 14, finalY + 10);
+  }
+
+  docPdf.save(`relatorio_${params.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.pdf`);
+}

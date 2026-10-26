@@ -1,0 +1,6 @@
+{
+  "name": "Agro Real Gestão",
+  "description": "Sistema integrado de gestão comercial, pedidos, faturamento e controle de estoque para Agro Real Comércio e Representação Agropecuária.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
