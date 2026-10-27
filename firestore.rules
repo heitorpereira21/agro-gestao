@@ -96,11 +96,9 @@ service cloud.firestore {
     function isAuthorizedReader(docData) {
       return isBootstrappedAdmin() || (
         isDemoWorkspaceRequest() &&
-        docData.authorizedEmails is list &&
         'hpff999@gmail.com' in docData.authorizedEmails
       ) || (
         isVerifiedUser() &&
-        docData.authorizedEmails is list &&
         request.auth.token.email in docData.authorizedEmails
       );
     }

@@ -596,15 +596,19 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
     toast.success('Pacote de planilhas de contingência e backup exportado.');
   };
 
-  const handleLoadTrainingData = async () => {
+  const handleLoadBaseData = async () => {
     setMaintenanceLoading(true);
     try {
       const summary = await seedDemoEnvironment(session);
-      toast.success(
-        `Base de treinamento carregada (${summary.totalInserted} registros adicionados).`
-      );
+      if (summary.totalInserted === 0) {
+        toast.success('Todos os cadastros base já estão íntegros e sincronizados no banco.');
+      } else {
+        toast.success(
+          `Base operacional sincronizada (${summary.totalInserted} registro(s) restaurado(s)).`
+        );
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erro ao carregar base de treinamento.');
+      toast.error(err instanceof Error ? err.message : 'Erro ao sincronizar cadastros base.');
     } finally {
       setMaintenanceLoading(false);
     }
@@ -616,7 +620,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
       const removed = await purgeDemoEnvironment();
       setSimulatedIdentity(null);
       setConfirmPurgeOpen(false);
-      toast.success(`Ambiente limpo para produção (${removed} registros de teste removidos).`);
+      toast.success(`Registros de teste removidos (${removed} documento(s)).`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Erro ao limpar dados de teste.');
     } finally {
@@ -777,17 +781,16 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
             </h2>
             <ol className="list-decimal pl-4 space-y-2 leading-relaxed">
               <li>
-                Acesse <strong>Usuários & Vendedores</strong> e cadastre os vendedores, o estoquista
-                e o analista de faturamento para liberar a seleção rápida no topo do sistema.
+                Acesse <strong>Usuários & Vendedores</strong> para gerenciar a equipe comercial,
+                estoquista e faturamento liberados na seleção rápida de operador ativo.
               </li>
               <li>
-                Cadastre os fornecedores e representadas (DeLaval, CRV Lagoa e parceiros) e importe
-                ou cadastre a base oficial de <strong>Produtos</strong> e <strong>Clientes</strong>.
+                Mantenha atualizados os fornecedores e representadas (DeLaval, CRV Lagoa e parceiros)
+                e a base oficial de <strong>Produtos</strong> e <strong>Clientes</strong>.
               </li>
               <li>
-                Realize a contagem física no depósito da Rodovia BR-040 e registre a{' '}
-                <strong>Implantação de Estoque Inicial</strong> (individualmente ou via planilha
-                validada).
+                Registre entradas de nota, saídas autorizadas, transferências e inventários em{' '}
+                <strong>Controle de Estoque</strong> para manter o saldo disponível auditável.
               </li>
               <li>
                 Acompanhe os pedidos dos vendedores, conferência fiscal e baixas de estoque próprio
@@ -798,15 +801,28 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-xs text-slate-600">
             <h2 className="text-sm font-semibold text-slate-900 font-display">
-              Manutenção de Base de Treinamento (Opcional)
+              Integridade da Base Operacional (Cloud Firestore)
             </h2>
+            <p className="font-mono text-slate-700 tabular-nums">
+              {staffDirectory.length} operadores · {products.length} produtos ·{' '}
+              {visibleClients.length} clientes · {visibleOrders.length} pedidos
+            </p>
             <p className="leading-relaxed">
               {hasDemoRecords
-                ? 'Existem registros fictícios de homologação no banco. Remova-os abaixo para manter apenas cadastros oficiais da Agro Real.'
-                : 'O banco está limpo em modo de produção. Caso deseje realizar um treinamento interno com a equipe, é possível carregar e depois remover registros de exemplo com segurança.'}
+                ? 'Foram identificados registros marcados como teste na base. Você pode removê-los preservando todos os registros operacionais.'
+                : 'Base ativa em modo de produção direto (sem exigência de login). A verificação abaixo é idempotente e apenas restaura cadastros iniciais ausentes, sem sobrescrever nem duplicar dados.'}
             </p>
-            <div>
-              {hasDemoRecords ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={maintenanceLoading}
+                onClick={handleLoadBaseData}
+              >
+                {maintenanceLoading ? 'Sincronizando...' : 'Verificar Cadastros Base'}
+              </Button>
+              {hasDemoRecords && (
                 <Button
                   type="button"
                   size="sm"
@@ -815,16 +831,6 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
                   onClick={() => setConfirmPurgeOpen(true)}
                 >
                   {maintenanceLoading ? 'Limpando...' : 'Remover Registros de Teste'}
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={maintenanceLoading}
-                  onClick={handleLoadTrainingData}
-                >
-                  {maintenanceLoading ? 'Carregando...' : 'Carregar Base de Treinamento'}
                 </Button>
               )}
             </div>
