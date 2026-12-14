@@ -32,7 +32,7 @@ import {
   StaffMember,
   UserRole,
 } from '../domain/types';
-import { formatDateTimeBR } from '../lib/utils';
+import { centsToDecimalInput, formatDateTimeBR } from '../lib/utils';
 import {
   exportClientsWorkbook,
   exportMovementsWorkbook,
@@ -93,6 +93,11 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
     resolver: zodResolver(settingsFormSchema) as never,
     defaultValues: {
       companyName: settings.companyName,
+      legalName: settings.legalName ?? '',
+      cnpj: settings.cnpj ?? '',
+      stateRegistration: settings.stateRegistration ?? '',
+      email: settings.email ?? '',
+      cep: settings.cep ?? '',
       tradeRepresentationNotes: settings.tradeRepresentationNotes,
       phone: settings.phone,
       address: settings.address,
@@ -103,12 +108,20 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
         (settings.defaultMaxSellerDiscountBps / 100).toFixed(1)
       ),
       defaultPaymentTermsText: settings.defaultPaymentTerms.join('; '),
+      annualSalesGoalInput: centsToDecimalInput(settings.annualSalesGoalCents ?? 0),
+      monthlySalesGoalInput: centsToDecimalInput(settings.monthlySalesGoalCents ?? 0),
+      quarterlySalesGoalInput: centsToDecimalInput(settings.quarterlySalesGoalCents ?? 0),
     },
   });
 
   useEffect(() => {
     settingsForm.reset({
       companyName: settings.companyName,
+      legalName: settings.legalName ?? '',
+      cnpj: settings.cnpj ?? '',
+      stateRegistration: settings.stateRegistration ?? '',
+      email: settings.email ?? '',
+      cep: settings.cep ?? '',
       tradeRepresentationNotes: settings.tradeRepresentationNotes,
       phone: settings.phone,
       address: settings.address,
@@ -119,14 +132,33 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
         (settings.defaultMaxSellerDiscountBps / 100).toFixed(1)
       ),
       defaultPaymentTermsText: settings.defaultPaymentTerms.join('; '),
+      annualSalesGoalInput: centsToDecimalInput(settings.annualSalesGoalCents ?? 0),
+      monthlySalesGoalInput: centsToDecimalInput(settings.monthlySalesGoalCents ?? 0),
+      quarterlySalesGoalInput: centsToDecimalInput(settings.quarterlySalesGoalCents ?? 0),
     });
   }, [settings, settingsForm]);
+
+  const filteredLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    return auditLogs.filter((log) => {
+      if (auditModuleFilter !== 'ALL' && log.module !== auditModuleFilter) return false;
+      if (!q) return true;
+      return (
+        log.summary.toLowerCase().includes(q) ||
+        log.action.toLowerCase().includes(q) ||
+        log.actorName.toLowerCase().includes(q) ||
+        log.actorEmail.toLowerCase().includes(q) ||
+        log.changeDetails.toLowerCase().includes(q)
+      );
+    });
+  }, [auditLogs, auditSearch, auditModuleFilter]);
 
   if (!session) return null;
 
   if (!hasPermission(session.activeRole, 'MANAGE_USERS')) {
     return (
       <EmptyState
+        showBrandMark
         title="Módulo exclusivo do Administrador"
         description="A governança de usuários, auditoria de segurança e parâmetros operacionais requer perfil de Administrador."
       />
@@ -215,26 +247,26 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
 
         {/* Role Capability Matrix Summary */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-1">
-            <p className="font-semibold text-slate-900">Administrador</p>
+          <div className="rounded-xl border border-[#DCE4EE] border-t-2 border-t-[#103E70] bg-white p-4 shadow-xs space-y-1">
+            <p className="font-semibold text-[#103E70]">Administrador</p>
             <p className="text-slate-600">
               Gestão completa de cadastros, custos de aquisição restritos, equipe, estoque, aprovação e auditoria.
             </p>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-1">
-            <p className="font-semibold text-slate-900">Vendedor (Equipe Comercial)</p>
+          <div className="rounded-xl border border-[#DCE4EE] border-t-2 border-t-[#103E70] bg-white p-4 shadow-xs space-y-1">
+            <p className="font-semibold text-[#103E70]">Vendedor (Equipe Comercial)</p>
             <p className="text-slate-600">
               Consulta ao catálogo sem custos, carteira própria de clientes, emissão móvel de pedidos e acompanhamento.
             </p>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-1">
-            <p className="font-semibold text-slate-900">Estoquista</p>
+          <div className="rounded-xl border border-[#DCE4EE] border-t-2 border-t-[#103E70] bg-white p-4 shadow-xs space-y-1">
+            <p className="font-semibold text-[#103E70]">Estoquista</p>
             <p className="text-slate-600">
               Implantação de saldo inicial, entradas, saídas autorizadas, transferências, inventários e alertas.
             </p>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-1">
-            <p className="font-semibold text-slate-900">Faturamento</p>
+          <div className="rounded-xl border border-[#DCE4EE] border-t-2 border-t-[#103E70] bg-white p-4 shadow-xs space-y-1">
+            <p className="font-semibold text-[#103E70]">Faturamento</p>
             <p className="text-slate-600">
               Conferência comercial da fila, registro de NF-e ou protocolo da representada, baixa e devolução.
             </p>
@@ -243,17 +275,18 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
 
         {staffDirectory.length === 0 ? (
           <EmptyState
+            showBrandMark
             title="Nenhum vendedor ou operador cadastrado ainda"
             description="Cadastre os quatro vendedores da Agro Real, o estoquista e o responsável pelo faturamento sem alterar código."
             actionLabel="Cadastrar Primeiro Vendedor"
             onAction={openNewStaffModal}
           />
         ) : (
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="rounded-xl border border-[#DCE4EE] bg-white shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <tr className="border-b border-[#DCE4EE] bg-[#F0F4F9] text-xs font-semibold text-slate-700">
                     <th className="py-3 px-4">Código</th>
                     <th className="py-3 px-4">Nome / E-mail Corporativo</th>
                     <th className="py-3 px-4">Perfil (RBAC)</th>
@@ -262,9 +295,9 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
                     <th className="py-3 px-4 text-right">Ações</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
+                <tbody className="divide-y divide-[#EFF4FA] text-sm">
                   {staffDirectory.map((member) => (
-                    <tr key={member.id} className="hover:bg-slate-50/80">
+                    <tr key={member.id} className="hover:bg-[#F6F8FB]">
                       <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
                         {member.staffCode}
                       </td>
@@ -272,7 +305,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
                         <p className="font-medium text-slate-900">{member.name}</p>
                         <p className="text-xs font-mono text-slate-500">{member.email}</p>
                       </td>
-                      <td className="py-3 px-4 text-xs font-semibold text-[#14532d]">
+                      <td className="py-3 px-4 text-xs font-semibold text-[#103E70]">
                         <span className="inline-flex items-center gap-1.5">
                           <UserCheck className="w-3.5 h-3.5" />
                           {ROLE_LABELS[member.role]}
@@ -290,7 +323,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
                         {member.active ? (
                           <span className="text-emerald-700">Ativo</span>
                         ) : (
-                          <span className="text-red-700">Bloqueado</span>
+                          <span className="text-[#92141A]">Bloqueado</span>
                         )}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -404,12 +437,12 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-3 border-t border-slate-200">
+            <div className="flex items-center justify-between pt-3 border-t border-[#DCE4EE]">
               <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
                   {...staffForm.register('active')}
-                  className="rounded border-slate-300 text-[#14532d]"
+                  className="rounded border-slate-300 text-[#103E70] focus:ring-[#103E70]"
                 />
                 Acesso ativo ao sistema
               </label>
@@ -437,21 +470,6 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
   // 2. Immutable Security Audit Trail (Section 12)
   // =========================================================================
   if (mode === 'audit') {
-    const filteredLogs = useMemo(() => {
-      const q = auditSearch.trim().toLowerCase();
-      return auditLogs.filter((log) => {
-        if (auditModuleFilter !== 'ALL' && log.module !== auditModuleFilter) return false;
-        if (!q) return true;
-        return (
-          log.summary.toLowerCase().includes(q) ||
-          log.action.toLowerCase().includes(q) ||
-          log.actorName.toLowerCase().includes(q) ||
-          log.actorEmail.toLowerCase().includes(q) ||
-          log.changeDetails.toLowerCase().includes(q)
-        );
-      });
-    }, [auditLogs, auditSearch, auditModuleFilter]);
-
     return (
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -491,7 +509,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
           </Button>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-4 grid grid-cols-1 md:grid-cols-12 gap-3">
+        <div className="rounded-xl border border-[#DCE4EE] bg-white p-4 shadow-xs grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-8 relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <Input
@@ -518,24 +536,25 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
 
         {filteredLogs.length === 0 ? (
           <EmptyState
+            showBrandMark
             title="Nenhum evento de auditoria localizado"
             description="Todas as criações, alterações de preço, movimentações de estoque, pedidos e faturamentos são gravados aqui."
           />
         ) : (
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="rounded-xl border border-[#DCE4EE] bg-white shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                  <tr className="border-b border-[#DCE4EE] bg-[#F0F4F9] font-semibold text-slate-700">
                     <th className="py-3 px-4">Data / Hora</th>
                     <th className="py-3 px-4">Módulo / Ação</th>
                     <th className="py-3 px-4">Operador</th>
                     <th className="py-3 px-4">Descrição e Detalhes da Operação</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[#EFF4FA]">
                   {filteredLogs.slice(0, 120).map((log) => (
-                    <tr key={log.id} className="hover:bg-slate-50/80">
+                    <tr key={log.id} className="hover:bg-[#F6F8FB]">
                       <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
                         {formatDateTimeBR(log.createdAt)}
                       </td>
@@ -642,7 +661,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <form
           onSubmit={settingsForm.handleSubmit(onSubmitSettings)}
-          className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 space-y-4"
+          className="lg:col-span-7 rounded-xl border border-[#DCE4EE] bg-white p-5 shadow-xs space-y-4"
         >
           <h2 className="text-base font-semibold text-slate-900 font-display">
             Parâmetros Corporativos e Regras de Controle
@@ -651,15 +670,68 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Razão Social / Nome da Empresa
+                Nome Fantasia / Empresa
               </label>
               <Input {...settingsForm.register('companyName')} />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Razão Social (Ficha Cadastral)
+              </label>
+              <Input {...settingsForm.register('legalName')} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">CNPJ</label>
+              <Input {...settingsForm.register('cnpj')} className="font-mono" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Inscrição Estadual
+              </label>
+              <Input {...settingsForm.register('stateRegistration')} className="font-mono" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Telefone Comercial
               </label>
               <Input {...settingsForm.register('phone')} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                E-mail Corporativo
+              </label>
+              <Input {...settingsForm.register('email')} />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">CEP</label>
+              <Input {...settingsForm.register('cep')} className="font-mono" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Meta Anual de Faturamento (R$)
+              </label>
+              <Input {...settingsForm.register('annualSalesGoalInput')} className="font-mono" />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Meta Mensal (R$)
+              </label>
+              <Input {...settingsForm.register('monthlySalesGoalInput')} className="font-mono" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Meta Trimestral (R$)
+              </label>
+              <Input {...settingsForm.register('quarterlySalesGoalInput')} className="font-mono" />
             </div>
           </div>
 
@@ -698,12 +770,12 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
             </div>
           </div>
 
-          <div className="space-y-2.5 p-4 rounded-lg bg-slate-50 border border-slate-200 text-sm">
+          <div className="space-y-2.5 p-4 rounded-lg bg-[#F6F8FB] border border-[#DCE4EE] text-sm">
             <label className="flex items-start gap-2.5 cursor-pointer">
               <input
                 type="checkbox"
                 {...settingsForm.register('requireFiscalDocForBilling')}
-                className="mt-1 rounded border-slate-300 text-[#14532d]"
+                className="mt-1 rounded border-slate-300 text-[#103E70] focus:ring-[#103E70]"
               />
               <span>
                 <strong className="text-slate-900 block text-xs">
@@ -719,7 +791,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
               <input
                 type="checkbox"
                 {...settingsForm.register('enableMultiWarehouse')}
-                className="mt-1 rounded border-slate-300 text-[#14532d]"
+                className="mt-1 rounded border-slate-300 text-[#103E70] focus:ring-[#103E70]"
               />
               <span>
                 <strong className="text-slate-900 block text-xs">
@@ -735,7 +807,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
               <input
                 type="checkbox"
                 {...settingsForm.register('allowNegativeStock')}
-                className="mt-1 rounded border-slate-300 text-[#14532d]"
+                className="mt-1 rounded border-slate-300 text-[#103E70] focus:ring-[#103E70]"
               />
               <span>
                 <strong className="text-slate-900 block text-xs">
@@ -757,9 +829,9 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
 
         {/* Deployment Checklist & Contingency Backup */}
         <div className="lg:col-span-5 space-y-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+          <div className="rounded-xl border border-[#DCE4EE] bg-white p-5 shadow-xs space-y-3">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-[#14532d]" />
+              <ShieldCheck className="w-5 h-5 text-[#103E70]" />
               <h2 className="text-base font-semibold text-slate-900 font-display">
                 Backup & Exportação de Contingência
               </h2>
@@ -775,7 +847,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
             </Button>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-xs text-slate-600">
+          <div className="rounded-xl border border-[#DCE4EE] bg-white p-5 shadow-xs space-y-3 text-xs text-slate-600">
             <h2 className="text-base font-semibold text-slate-900 font-display">
               Roteiro Operacional em Produção (BR-040 KM 794)
             </h2>
@@ -799,7 +871,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
             </ol>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-xs text-slate-600">
+          <div className="rounded-xl border border-[#DCE4EE] bg-white p-5 shadow-xs space-y-3 text-xs text-slate-600">
             <h2 className="text-sm font-semibold text-slate-900 font-display">
               Integridade da Base Operacional (Cloud Firestore)
             </h2>

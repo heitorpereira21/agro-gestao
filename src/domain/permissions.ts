@@ -14,8 +14,10 @@ export type PermissionAction =
   | 'APPROVE_ORDER'
   | 'PROCESS_BILLING'
   | 'MANAGE_STOCK'
+  | 'APPROVE_WHATSAPP_STOCK_REQUESTS'
   | 'VIEW_STOCK'
   | 'IMPORT_EXPORT_DATA'
+  | 'MANAGE_FINANCE'
   | 'VIEW_FINANCIAL_REPORTS'
   | 'VIEW_OPERATIONAL_REPORTS';
 
@@ -34,8 +36,10 @@ const ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<PermissionAction>> = {
     'APPROVE_ORDER',
     'PROCESS_BILLING',
     'MANAGE_STOCK',
+    'APPROVE_WHATSAPP_STOCK_REQUESTS',
     'VIEW_STOCK',
     'IMPORT_EXPORT_DATA',
+    'MANAGE_FINANCE',
     'VIEW_FINANCIAL_REPORTS',
     'VIEW_OPERATIONAL_REPORTS',
   ]),
@@ -67,7 +71,9 @@ const ROLE_SECTIONS: Record<UserRole, ReadonlySet<AppSection>> = {
     'novo-pedido',
     'pedidos',
     'faturamento',
+    'financeiro',
     'estoque',
+    'solicitacoes-whatsapp',
     'clientes',
     'produtos',
     'fornecedores',
@@ -93,6 +99,7 @@ const ROLE_SECTIONS: Record<UserRole, ReadonlySet<AppSection>> = {
   [UserRole.FATURAMENTO]: new Set<AppSection>([
     'dashboard',
     'faturamento',
+    'financeiro',
     'pedidos',
     'clientes',
     'catalogo',

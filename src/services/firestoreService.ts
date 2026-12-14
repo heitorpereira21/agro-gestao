@@ -21,15 +21,29 @@ import {
   validateOrderTransition,
 } from '../domain/businessRules';
 import {
+  buildStableFinancialId,
+  buildStableStockMovementId,
+  buildStableSupplierId,
+  LegacyBundleData,
+  LegacyImportReconciliationPreview,
+} from '../domain/legacyImport';
+import {
   assertPermission,
   canAccessClientRecord,
   canAccessOrderRecord,
+  canSellerEditOrderContents,
 } from '../domain/permissions';
 import {
+  BankAccountFormValues,
+  bankAccountFormSchema,
   BillingActionInput,
   billingActionSchema,
   ClientFormValues,
   clientFormSchema,
+  FinancialEntryFormValues,
+  financialEntryFormSchema,
+  OrderDeliveryFormValues,
+  orderDeliveryFormSchema,
   OrderSubmissionInput,
   orderSubmissionSchema,
   ProductFormValues,
@@ -46,7 +60,11 @@ import {
 import {
   ActingSession,
   AuditModule,
+  BankAccount,
   Client,
+  FinancialEntry,
+  FinancialEntryStatus,
+  FinancialPaymentMethod,
   FulfillmentStatus,
   OperationalClassification,
   OperationalSettings,
@@ -64,21 +82,47 @@ import { generateSafeId, parseCurrencyToCents, sanitizeText } from '../lib/utils
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'hpff999@gmail.com';
 
+export const MAX_AUTHORIZED_EMAILS = 100;
+
 export function buildAuthorizedEmails(
-  staffList: Pick<StaffMember, 'email' | 'active'>[],
+  staffList: Array<Pick<StaffMember, 'email' | 'active'> & { role?: StaffMember['role'] }>,
   extraEmails: string[] = []
 ): string[] {
-  const set = new Set<string>([BOOTSTRAPPED_ADMIN_EMAIL]);
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const pushEmail = (raw?: string | null) => {
+    const clean = (raw ?? '').trim().toLowerCase();
+    if (clean.length < 3 || seen.has(clean)) return;
+    seen.add(clean);
+    ordered.push(clean);
+  };
+
+  pushEmail(BOOTSTRAPPED_ADMIN_EMAIL);
   for (const e of extraEmails) {
-    const clean = e.trim().toLowerCase();
-    if (clean.length >= 3) set.add(clean);
+    pushEmail(e);
   }
-  for (const s of staffList) {
-    if (s.active && s.email.trim().length >= 3) {
-      set.add(s.email.trim().toLowerCase());
-    }
+
+  // Prioritize active operational/governance roles before field sellers so core access is never truncated
+  const rolePriority: Record<string, number> = {
+    [UserRole.ADMINISTRADOR]: 0,
+    [UserRole.FATURAMENTO]: 1,
+    [UserRole.ESTOQUISTA]: 2,
+    [UserRole.VENDEDOR]: 3,
+  };
+  const activeSorted = [...staffList]
+    .filter((s) => s.active && s.email.trim().length >= 3)
+    .sort(
+      (a, b) =>
+        (a.role ? (rolePriority[a.role] ?? 9) : 9) -
+        (b.role ? (rolePriority[b.role] ?? 9) : 9)
+    );
+
+  for (const s of activeSorted) {
+    pushEmail(s.email);
+    if (ordered.length >= MAX_AUTHORIZED_EMAILS) break;
   }
-  return Array.from(set).slice(0, 25);
+
+  return ordered.slice(0, MAX_AUTHORIZED_EMAILS);
 }
 
 /**
@@ -768,6 +812,11 @@ export async function saveOperationalSettingsRecord(params: {
     const snap = await getDoc(ref);
     const payload = {
       companyName: sanitizeText(parsed.companyName, 160),
+      legalName: sanitizeText(parsed.legalName, 160),
+      cnpj: sanitizeText(parsed.cnpj, 24),
+      stateRegistration: sanitizeText(parsed.stateRegistration, 32),
+      email: sanitizeText(parsed.email.toLowerCase(), 160),
+      cep: sanitizeText(parsed.cep, 16),
       tradeRepresentationNotes: sanitizeText(parsed.tradeRepresentationNotes, 500),
       phone: sanitizeText(parsed.phone, 32),
       address: sanitizeText(parsed.address, 240),
@@ -777,6 +826,9 @@ export async function saveOperationalSettingsRecord(params: {
       defaultMaxSellerDiscountBps: Math.round(parsed.defaultMaxSellerDiscountPercent * 100),
       defaultPaymentTerms:
         defaultPaymentTerms.length > 0 ? defaultPaymentTerms : ['À Vista PIX/Transferência'],
+      annualSalesGoalCents: parseCurrencyToCents(parsed.annualSalesGoalInput),
+      monthlySalesGoalCents: parseCurrencyToCents(parsed.monthlySalesGoalInput),
+      quarterlySalesGoalCents: parseCurrencyToCents(parsed.quarterlySalesGoalInput),
       updatedByName: sanitizeText(session.activeName, 120),
       authorizedEmails,
       updatedAt: serverTimestamp(),
@@ -798,7 +850,7 @@ export async function saveOperationalSettingsRecord(params: {
       action: 'PARAMETROS_ATUALIZADOS',
       entityType: 'OperationalSettings',
       entityId: 'global',
-      summary: 'Parâmetros operacionais da Agro Real atualizados.',
+      summary: 'Parâmetros operacionais e metas da Agro Real atualizados.',
       changeDetails: `Exigir NF no faturamento: ${parsed.requireFiscalDocForBilling}; Multi-depósito: ${parsed.enableMultiWarehouse}; Alçada padrão: ${parsed.defaultMaxSellerDiscountPercent}%`,
     });
   } catch (error) {
@@ -980,11 +1032,16 @@ export async function createOrderTransaction(params: {
         }
       }
 
+      const resolvedMaxDiscountBps =
+        typeof session.maxDiscountBps === 'number' && Number.isFinite(session.maxDiscountBps)
+          ? session.maxDiscountBps
+          : settings.defaultMaxSellerDiscountBps;
+
       const summary = evaluateOrderDraft({
         items: Array.from(consolidatedMap.values()),
         headerDiscountCents: parsed.discountCents,
         actorRole: session.activeRole,
-        actorMaxDiscountBps: session.maxDiscountBps || settings.defaultMaxSellerDiscountBps,
+        actorMaxDiscountBps: resolvedMaxDiscountBps,
         submitAsDraft: parsed.submitAsDraft,
         allowNegativeStock: settings.allowNegativeStock,
       });
@@ -1154,6 +1211,312 @@ export async function createOrderTransaction(params: {
   }
 }
 
+export async function updateDraftOrderTransaction(params: {
+  session: ActingSession;
+  orderId: string;
+  rawInput: OrderSubmissionInput;
+  existingOrderItems: OrderItem[];
+  staffDirectory: StaffMember[];
+  settings: OperationalSettings;
+}): Promise<{ orderId: string; orderNumber: string; nextStatus: OrderStatus }> {
+  const { session, orderId, rawInput, existingOrderItems, staffDirectory, settings } = params;
+  assertPermission(session.activeRole, 'CREATE_ORDER', 'editar rascunhos de pedido');
+
+  const parsed = orderSubmissionSchema.parse(rawInput);
+  const authorizedEmails = buildAuthorizedEmails(staffDirectory, [
+    session.authEmail,
+    session.activeEmail,
+  ]);
+  const isPrivilegedAdmin =
+    session.isRealAdmin || session.activeRole === UserRole.ADMINISTRADOR;
+
+  let savedOrderNumber = '';
+  let nextStatus: OrderStatus = parsed.submitAsDraft ? OrderStatus.RASCUNHO : OrderStatus.ENVIADO;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) {
+        throw new BusinessRuleError('Pedido em rascunho não encontrado.');
+      }
+
+      const existingOrder = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) };
+      savedOrderNumber = existingOrder.orderNumber;
+
+      if (
+        !canAccessOrderRecord(
+          session.activeRole,
+          session.activeEmail,
+          session.activeStaffId,
+          existingOrder
+        )
+      ) {
+        throw new BusinessRuleError('Você não tem permissão para editar este pedido.');
+      }
+
+      if (!canSellerEditOrderContents(session.activeRole, existingOrder.status)) {
+        throw new BusinessRuleError(
+          `Apenas pedidos em Rascunho podem ter itens e condições editados (status atual: ${existingOrder.status}).`
+        );
+      }
+
+      const clientRef = doc(db, 'clients', existingOrder.clientId);
+      const clientSnap = await tx.get(clientRef);
+      if (!clientSnap.exists()) {
+        throw new BusinessRuleError('Cliente vinculado ao pedido não encontrado.');
+      }
+      const client = { id: clientSnap.id, ...(clientSnap.data() as Omit<Client, 'id'>) };
+
+      const existingItemsForOrder = existingOrderItems.filter((it) => it.orderId === orderId);
+      const existingItemSnaps = await Promise.all(
+        existingItemsForOrder.map((it) => tx.get(doc(db, 'order_items', it.id)))
+      );
+      const liveExistingItems: OrderItem[] = [];
+      for (const snap of existingItemSnaps) {
+        if (snap.exists()) {
+          liveExistingItems.push({ id: snap.id, ...(snap.data() as Omit<OrderItem, 'id'>) });
+        }
+      }
+
+      const uniqueProductIds = Array.from(new Set(parsed.items.map((i) => i.productId)));
+      const productSnaps = await Promise.all(
+        uniqueProductIds.map((pid) => tx.get(doc(db, 'products', pid)))
+      );
+      const productMap = new Map<string, Product>();
+      for (const snap of productSnaps) {
+        if (!snap.exists()) {
+          throw new BusinessRuleError('Um dos produtos selecionados não existe mais no catálogo.');
+        }
+        productMap.set(snap.id, { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) });
+      }
+
+      const consolidatedMap = new Map<
+        string,
+        { product: Product; quantity: number; discountCents: number }
+      >();
+      for (const rawItem of parsed.items) {
+        const prod = productMap.get(rawItem.productId)!;
+        const prev = consolidatedMap.get(rawItem.productId);
+        if (prev) {
+          prev.quantity += rawItem.quantity;
+          prev.discountCents += rawItem.discountCents;
+        } else {
+          consolidatedMap.set(rawItem.productId, {
+            product: prod,
+            quantity: rawItem.quantity,
+            discountCents: rawItem.discountCents,
+          });
+        }
+      }
+
+      const resolvedMaxDiscountBps =
+        typeof session.maxDiscountBps === 'number' && Number.isFinite(session.maxDiscountBps)
+          ? session.maxDiscountBps
+          : settings.defaultMaxSellerDiscountBps;
+
+      const summary = evaluateOrderDraft({
+        items: Array.from(consolidatedMap.values()),
+        headerDiscountCents: parsed.discountCents,
+        actorRole: session.activeRole,
+        actorMaxDiscountBps: resolvedMaxDiscountBps,
+        submitAsDraft: parsed.submitAsDraft,
+        allowNegativeStock: settings.allowNegativeStock,
+      });
+
+      nextStatus = summary.initialSubmittedStatus;
+
+      // Reserve own stock if re-submitting out of RASCUNHO
+      for (const line of summary.lines) {
+        if (
+          !parsed.submitAsDraft &&
+          line.product.operationalClassification === OperationalClassification.ESTOQUE_PROPRIO &&
+          line.reservedQty > 0
+        ) {
+          const { next } = computeStockTransition({
+            product: line.product,
+            movementType: StockMovementType.RESERVA_PEDIDO,
+            quantity: line.reservedQty,
+          });
+
+          tx.update(doc(db, 'products', line.product.id), {
+            physicalStock: next.physicalStock,
+            reservedStock: next.reservedStock,
+            availableStock: next.availableStock,
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(doc(db, 'stock_movements', generateSafeId('mov')), {
+            productId: line.product.id,
+            productCode: line.product.internalCode,
+            productName: line.product.name,
+            category: line.product.category,
+            unit: line.product.unit,
+            movementType: StockMovementType.RESERVA_PEDIDO,
+            warehouseOrigin: 'Depósito Matriz BR-040',
+            warehouseDestination: 'Reserva Comercial',
+            quantity: line.reservedQty,
+            previousPhysical: line.product.physicalStock,
+            resultingPhysical: next.physicalStock,
+            previousReserved: line.product.reservedStock,
+            resultingReserved: next.reservedStock,
+            previousAvailable: line.product.availableStock,
+            resultingAvailable: next.availableStock,
+            orderId: existingOrder.id,
+            orderNumber: existingOrder.orderNumber,
+            referenceDoc: existingOrder.orderNumber,
+            justification: `Reserva confirmada após edição de rascunho ${existingOrder.orderNumber} (${client.name})`,
+            actorUid: session.authUid,
+            actorName: sanitizeText(session.activeName, 120),
+            actorRole: session.activeRole,
+            isDemo: existingOrder.isDemo,
+            authorizedEmails,
+            createdByUid: session.authUid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      // Sync order_items (update matching productId with same price, recreate/delete changed ones)
+      const existingByProduct = new Map<string, OrderItem>();
+      const toDeleteIds = new Set<string>();
+      for (const ex of liveExistingItems) {
+        if (!existingByProduct.has(ex.productId)) {
+          existingByProduct.set(ex.productId, ex);
+        } else {
+          toDeleteIds.add(ex.id);
+        }
+      }
+
+      const consumedIds = new Set<string>();
+      for (const line of summary.lines) {
+        const matched = existingByProduct.get(line.product.id);
+        if (matched && matched.unitPriceCents === line.unitPriceCents) {
+          consumedIds.add(matched.id);
+          const itemUpdatePayload: Record<string, unknown> = {
+            quantity: line.quantity,
+            discountCents: line.discountCents,
+            lineTotalCents: line.lineTotalCents,
+            reservedQty: line.reservedQty,
+            fulfillmentStatus: line.fulfillmentStatus,
+            updatedAt: serverTimestamp(),
+          };
+          if (isPrivilegedAdmin) {
+            itemUpdatePayload.authorizedEmails = authorizedEmails;
+          }
+          tx.update(doc(db, 'order_items', matched.id), itemUpdatePayload);
+        } else {
+          if (matched) {
+            toDeleteIds.add(matched.id);
+          }
+          tx.set(doc(db, 'order_items', generateSafeId('itm')), {
+            orderId: existingOrder.id,
+            orderNumber: existingOrder.orderNumber,
+            productId: line.product.id,
+            productCode: line.product.internalCode,
+            productSku: line.product.sku,
+            productName: line.product.name,
+            category: line.product.category,
+            brand: line.product.brand,
+            unit: line.product.unit,
+            operationalClassification: line.product.operationalClassification,
+            quantity: line.quantity,
+            unitPriceCents: line.unitPriceCents,
+            discountCents: line.discountCents,
+            lineTotalCents: line.lineTotalCents,
+            reservedQty: line.reservedQty,
+            fulfillmentStatus: line.fulfillmentStatus,
+            supplierName: line.product.supplierName || line.product.brand,
+            isDemo: existingOrder.isDemo,
+            authorizedEmails: existingOrder.authorizedEmails,
+            createdByUid: session.authUid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      for (const ex of liveExistingItems) {
+        if (!consumedIds.has(ex.id) || toDeleteIds.has(ex.id)) {
+          tx.delete(doc(db, 'order_items', ex.id));
+        }
+      }
+
+      const orderUpdatePayload: Record<string, unknown> = {
+        status: summary.initialSubmittedStatus,
+        billingRoute: summary.billingRoute,
+        itemCount: summary.lines.length,
+        subtotalCents: summary.subtotalCents,
+        discountCents: summary.totalDiscountCents,
+        discountReason: sanitizeText(parsed.discountReason, 200),
+        totalCents: summary.totalCents,
+        paymentTerms: sanitizeText(parsed.paymentTerms, 100),
+        notes: sanitizeText(parsed.notes, 1000),
+        returnReason: parsed.submitAsDraft ? existingOrder.returnReason : '',
+        stockReserved: summary.requiresStockReservation,
+        hasOwnStockItems: summary.hasOwnStockItems,
+        hasOnDemandItems: summary.hasOnDemandItems,
+        hasRepresentationItems: summary.hasRepresentationItems,
+        hasThirdPartyItems: summary.hasThirdPartyItems,
+        updatedAt: serverTimestamp(),
+      };
+      if (isPrivilegedAdmin) {
+        orderUpdatePayload.authorizedEmails = authorizedEmails;
+      }
+      tx.update(orderRef, orderUpdatePayload);
+
+      tx.set(doc(db, 'order_history', generateSafeId('hst')), {
+        orderId: existingOrder.id,
+        orderNumber: existingOrder.orderNumber,
+        previousStatus: existingOrder.status,
+        newStatus: summary.initialSubmittedStatus,
+        actionLabel: parsed.submitAsDraft
+          ? 'Rascunho corrigido e salvo'
+          : 'Rascunho corrigido e reenviado para conferência',
+        justification: sanitizeText(
+          parsed.notes ||
+            (existingOrder.returnReason
+              ? `Correção referente à devolução: ${existingOrder.returnReason}`
+              : 'Edição dos itens e condições do rascunho'),
+          500
+        ),
+        actorUid: session.authUid,
+        actorName: sanitizeText(session.activeName, 120),
+        actorRole: session.activeRole,
+        isDemo: existingOrder.isDemo,
+        authorizedEmails,
+        createdByUid: session.authUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'audit_logs', generateSafeId('aud')), {
+        module: AuditModule.PEDIDOS,
+        action: parsed.submitAsDraft ? 'PEDIDO_RASCUNHO_EDITADO' : 'PEDIDO_RASCUNHO_REENVIADO',
+        entityType: 'Order',
+        entityId: existingOrder.id,
+        summary: `Rascunho ${existingOrder.orderNumber} atualizado (${summary.initialSubmittedStatus}).`,
+        changeDetails: `Itens: ${summary.lines.length}; Total: ${summary.totalCents} centavos; Rota: ${summary.billingRoute}`,
+        actorUid: session.authUid,
+        actorName: sanitizeText(session.activeName, 120),
+        actorEmail: sanitizeText(session.activeEmail, 160),
+        actorRole: session.activeRole,
+        isDemo: existingOrder.isDemo,
+        authorizedEmails: [BOOTSTRAPPED_ADMIN_EMAIL],
+        createdByUid: session.authUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    return { orderId, orderNumber: savedOrderNumber, nextStatus };
+  } catch (error) {
+    if (error instanceof BusinessRuleError) throw error;
+    handleFirestoreError(error, OperationType.WRITE, `orders/${orderId}`);
+  }
+}
+
 // =========================================================================
 // Atomic Order Workflow, Billing & Reservation Release Transaction (Section 8 & 9)
 // =========================================================================
@@ -1279,75 +1642,79 @@ export async function transitionOrderStatusTransaction(params: {
         nextStockReserved = reservedAny;
       }
 
-      // Case B: Order cancelled, refused, or returned to draft -> Release active reservations!
+      // Case B: Order cancelled, refused, or returned to draft -> Release active reservations and reset item fulfillment
       if (
-        (parsed.targetStatus === OrderStatus.CANCELADO ||
-          parsed.targetStatus === OrderStatus.RECUSADO ||
-          parsed.targetStatus === OrderStatus.RASCUNHO) &&
-        order.stockReserved &&
-        !order.stockDeducted
+        parsed.targetStatus === OrderStatus.CANCELADO ||
+        parsed.targetStatus === OrderStatus.RECUSADO ||
+        parsed.targetStatus === OrderStatus.RASCUNHO
       ) {
-        for (const item of ownStockItems) {
-          if (item.reservedQty <= 0) continue;
-          const prod = productMap.get(item.productId);
-          if (!prod) continue;
-          const qtyToRelease = Math.min(item.reservedQty, prod.reservedStock);
-          if (qtyToRelease > 0) {
-            const { next } = computeStockTransition({
-              product: prod,
-              movementType: StockMovementType.LIBERACAO_RESERVA,
-              quantity: qtyToRelease,
-            });
-            productMap.set(prod.id, { ...prod, ...next });
+        if (order.stockReserved && !order.stockDeducted) {
+          for (const item of ownStockItems) {
+            if (item.reservedQty <= 0) continue;
+            const prod = productMap.get(item.productId);
+            if (!prod) continue;
+            const qtyToRelease = Math.min(item.reservedQty, prod.reservedStock);
+            if (qtyToRelease > 0) {
+              const { next } = computeStockTransition({
+                product: prod,
+                movementType: StockMovementType.LIBERACAO_RESERVA,
+                quantity: qtyToRelease,
+              });
+              productMap.set(prod.id, { ...prod, ...next });
 
-            tx.update(doc(db, 'products', prod.id), {
-              physicalStock: next.physicalStock,
-              reservedStock: next.reservedStock,
-              availableStock: next.availableStock,
-              updatedAt: serverTimestamp(),
-            });
+              tx.update(doc(db, 'products', prod.id), {
+                physicalStock: next.physicalStock,
+                reservedStock: next.reservedStock,
+                availableStock: next.availableStock,
+                updatedAt: serverTimestamp(),
+              });
 
-            tx.set(doc(db, 'stock_movements', generateSafeId('mov')), {
-              productId: prod.id,
-              productCode: prod.internalCode,
-              productName: prod.name,
-              category: prod.category,
-              unit: prod.unit,
-              movementType: StockMovementType.LIBERACAO_RESERVA,
-              warehouseOrigin: 'Reserva Comercial',
-              warehouseDestination: 'Depósito Matriz BR-040',
-              quantity: qtyToRelease,
-              previousPhysical: prod.physicalStock,
-              resultingPhysical: next.physicalStock,
-              previousReserved: prod.reservedStock,
-              resultingReserved: next.reservedStock,
-              previousAvailable: prod.availableStock,
-              resultingAvailable: next.availableStock,
-              orderId: order.id,
-              orderNumber: order.orderNumber,
-              referenceDoc: order.orderNumber,
-              justification: `Liberação automática de reserva (${parsed.targetStatus}): ${parsed.justification}`,
-              actorUid: session.authUid,
-              actorName: sanitizeText(session.activeName, 120),
-              actorRole: session.activeRole,
-              isDemo: order.isDemo,
-              authorizedEmails,
-              createdByUid: session.authUid,
-              createdAt: serverTimestamp(),
+              tx.set(doc(db, 'stock_movements', generateSafeId('mov')), {
+                productId: prod.id,
+                productCode: prod.internalCode,
+                productName: prod.name,
+                category: prod.category,
+                unit: prod.unit,
+                movementType: StockMovementType.LIBERACAO_RESERVA,
+                warehouseOrigin: 'Reserva Comercial',
+                warehouseDestination: 'Depósito Matriz BR-040',
+                quantity: qtyToRelease,
+                previousPhysical: prod.physicalStock,
+                resultingPhysical: next.physicalStock,
+                previousReserved: prod.reservedStock,
+                resultingReserved: next.reservedStock,
+                previousAvailable: prod.availableStock,
+                resultingAvailable: next.availableStock,
+                orderId: order.id,
+                orderNumber: order.orderNumber,
+                referenceDoc: order.orderNumber,
+                justification: `Liberação automática de reserva (${parsed.targetStatus}): ${parsed.justification}`,
+                actorUid: session.authUid,
+                actorName: sanitizeText(session.activeName, 120),
+                actorRole: session.activeRole,
+                isDemo: order.isDemo,
+                authorizedEmails,
+                createdByUid: session.authUid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+          nextStockReserved = false;
+        }
+
+        if (!order.stockDeducted) {
+          for (const item of itemsForOrder) {
+            tx.update(doc(db, 'order_items', item.id), {
+              reservedQty: 0,
+              fulfillmentStatus:
+                parsed.targetStatus === OrderStatus.RASCUNHO
+                  ? FulfillmentStatus.PENDENTE
+                  : FulfillmentStatus.CANCELADO,
               updatedAt: serverTimestamp(),
             });
           }
-
-          tx.update(doc(db, 'order_items', item.id), {
-            reservedQty: 0,
-            fulfillmentStatus:
-              parsed.targetStatus === OrderStatus.RASCUNHO
-                ? FulfillmentStatus.PENDENTE
-                : FulfillmentStatus.CANCELADO,
-            updatedAt: serverTimestamp(),
-          });
         }
-        nextStockReserved = false;
       }
 
       // Case C: Order billed -> Definitive stock exit on ESTOQUE_PROPRIO items!
@@ -1432,7 +1799,9 @@ export async function transitionOrderStatusTransaction(params: {
           parsed.targetStatus === OrderStatus.RECUSADO ||
           parsed.targetStatus === OrderStatus.CANCELADO
             ? sanitizeText(parsed.justification, 500)
-            : order.returnReason,
+            : order.status === OrderStatus.RASCUNHO && parsed.targetStatus === OrderStatus.ENVIADO
+              ? ''
+              : order.returnReason,
         fiscalDocNumber: sanitizeText(parsed.fiscalDocNumber || order.fiscalDocNumber, 60),
         fiscalDocKey: sanitizeText(parsed.fiscalDocKey || order.fiscalDocKey, 60),
         externalPartnerRef: sanitizeText(parsed.externalPartnerRef || order.externalPartnerRef, 80),
@@ -1686,7 +2055,7 @@ export async function commitConfirmedInitialStockImport(params: {
       rawValues: {
         productId: item.productId,
         movementType: StockMovementType.ESTOQUE_INICIAL,
-        quantity: Math.max(1, item.physicalQuantity),
+        quantity: item.physicalQuantity,
         warehouseOrigin: 'Conferência Física Inicial',
         warehouseDestination: 'Depósito Matriz BR-040',
         referenceDoc: sanitizeText(`${item.referenceDoc} (${sourceFileName})`, 80),
@@ -1702,3 +2071,786 @@ export async function commitConfirmedInitialStockImport(params: {
 
   return count;
 }
+
+// =========================================================================
+// Financeiro CRUD & Bank Accounts (CONTAS 2025)
+// =========================================================================
+
+export async function saveFinancialEntryRecord(params: {
+  session: ActingSession;
+  rawValues: FinancialEntryFormValues;
+  existingEntry?: FinancialEntry | null;
+  staffDirectory: StaffMember[];
+}): Promise<string> {
+  const { session, rawValues, existingEntry, staffDirectory } = params;
+  assertPermission(session.activeRole, 'MANAGE_FINANCE', 'gerenciar lançamentos financeiros');
+
+  const parsed = financialEntryFormSchema.parse(rawValues);
+  const amountCents = parseCurrencyToCents(parsed.amountInput);
+  const budgetCents = parseCurrencyToCents(parsed.budgetInput);
+  if (amountCents <= 0 && budgetCents <= 0) {
+    throw new BusinessRuleError('Informe um valor realizado ou orçado maior que zero.');
+  }
+
+  const entryId = existingEntry?.id ?? generateSafeId('fin');
+  const authorizedEmails = buildAuthorizedEmails(staffDirectory, [session.authEmail]);
+
+  try {
+    const ref = doc(db, 'financial_entries', entryId);
+    if (existingEntry) {
+      await updateDoc(ref, {
+        entryType: parsed.entryType,
+        category: sanitizeText(parsed.category, 80),
+        description: sanitizeText(parsed.description, 200),
+        counterpartyName: sanitizeText(parsed.counterpartyName, 160),
+        paymentMethod: parsed.paymentMethod,
+        amountCents,
+        budgetCents,
+        dueDateIso: sanitizeText(parsed.dueDateIso, 20),
+        paidDateIso: sanitizeText(parsed.paidDateIso, 20),
+        status: parsed.status,
+        responsibleName: sanitizeText(parsed.responsibleName, 120),
+        bankAccountId: sanitizeText(parsed.bankAccountId, 128),
+        orderId: existingEntry.orderId || '',
+        referenceDoc: sanitizeText(parsed.referenceDoc, 80),
+        notes: sanitizeText(parsed.notes, 500),
+        authorizedEmails,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        entryType: parsed.entryType,
+        category: sanitizeText(parsed.category, 80),
+        description: sanitizeText(parsed.description, 200),
+        counterpartyName: sanitizeText(parsed.counterpartyName, 160),
+        paymentMethod: parsed.paymentMethod,
+        amountCents,
+        budgetCents,
+        dueDateIso: sanitizeText(parsed.dueDateIso, 20),
+        paidDateIso: sanitizeText(parsed.paidDateIso, 20),
+        status: parsed.status,
+        responsibleName: sanitizeText(parsed.responsibleName || session.activeName, 120),
+        bankAccountId: sanitizeText(parsed.bankAccountId, 128),
+        orderId: '',
+        referenceDoc: sanitizeText(parsed.referenceDoc, 80),
+        notes: sanitizeText(parsed.notes, 500),
+        isDemo: false,
+        authorizedEmails,
+        createdByUid: session.authUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      session,
+      module: AuditModule.FINANCEIRO,
+      action: existingEntry ? 'LANCAMENTO_FINANCEIRO_ATUALIZADO' : 'LANCAMENTO_FINANCEIRO_CRIADO',
+      entityType: 'FinancialEntry',
+      entityId: entryId,
+      summary: `Lançamento financeiro (${parsed.entryType} · ${parsed.category}) salvo: ${parsed.description}.`,
+      changeDetails: `Valor: ${amountCents} centavos; Status: ${parsed.status}; Forma: ${parsed.paymentMethod}`,
+    });
+
+    return entryId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `financial_entries/${entryId}`);
+  }
+}
+
+export async function updateFinancialEntryStatus(params: {
+  session: ActingSession;
+  entry: FinancialEntry;
+  newStatus: FinancialEntryStatus;
+  paidDateIso?: string;
+}): Promise<void> {
+  const { session, entry, newStatus, paidDateIso } = params;
+  assertPermission(session.activeRole, 'MANAGE_FINANCE', 'atualizar status financeiro');
+
+  try {
+    await updateDoc(doc(db, 'financial_entries', entry.id), {
+      status: newStatus,
+      paidDateIso:
+        newStatus === 'PAGO'
+          ? sanitizeText(paidDateIso || new Date().toISOString().slice(0, 10), 20)
+          : entry.paidDateIso,
+      updatedAt: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      session,
+      module: AuditModule.FINANCEIRO,
+      action: `FINANCEIRO_STATUS_${newStatus}`,
+      entityType: 'FinancialEntry',
+      entityId: entry.id,
+      summary: `Status do lançamento "${entry.description}" alterado para ${newStatus}.`,
+      changeDetails: `Valor: ${entry.amountCents} centavos`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `financial_entries/${entry.id}`);
+  }
+}
+
+export async function saveBankAccountRecord(params: {
+  session: ActingSession;
+  rawValues: BankAccountFormValues;
+  existingAccount?: BankAccount | null;
+  staffDirectory: StaffMember[];
+}): Promise<string> {
+  const { session, rawValues, existingAccount, staffDirectory } = params;
+  assertPermission(session.activeRole, 'MANAGE_FINANCE', 'gerenciar contas bancárias');
+
+  const parsed = bankAccountFormSchema.parse(rawValues);
+  const balanceCents = parseCurrencyToCents(parsed.balanceInput);
+  const accountId = existingAccount?.id ?? generateSafeId('acc');
+  const authorizedEmails = buildAuthorizedEmails(staffDirectory, [session.authEmail]);
+
+  try {
+    const ref = doc(db, 'bank_accounts', accountId);
+    if (existingAccount) {
+      await updateDoc(ref, {
+        name: sanitizeText(parsed.name, 80),
+        bankName: sanitizeText(parsed.bankName, 80),
+        accountNumber: sanitizeText(parsed.accountNumber, 40),
+        balanceCents,
+        referenceDateIso: sanitizeText(parsed.referenceDateIso, 20),
+        active: parsed.active,
+        authorizedEmails,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        name: sanitizeText(parsed.name, 80),
+        bankName: sanitizeText(parsed.bankName, 80),
+        accountNumber: sanitizeText(parsed.accountNumber, 40),
+        balanceCents,
+        referenceDateIso: sanitizeText(parsed.referenceDateIso, 20),
+        active: parsed.active,
+        isDemo: false,
+        authorizedEmails,
+        createdByUid: session.authUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return accountId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `bank_accounts/${accountId}`);
+  }
+}
+
+// =========================================================================
+// Post-NF-e Partial Deliveries Transaction (INSERVICE model)
+// =========================================================================
+
+export async function registerOrderDeliveryTransaction(params: {
+  session: ActingSession;
+  rawValues: OrderDeliveryFormValues;
+  staffDirectory: StaffMember[];
+}): Promise<string> {
+  const { session, rawValues, staffDirectory } = params;
+  const parsed = orderDeliveryFormSchema.parse(rawValues);
+  const deliveryId = generateSafeId('del');
+  const auditId = generateSafeId('aud');
+  const authorizedEmails = buildAuthorizedEmails(staffDirectory, [session.authEmail]);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', parsed.orderId);
+      const itemRef = doc(db, 'order_items', parsed.orderItemId);
+      const [orderSnap, itemSnap] = await Promise.all([tx.get(orderRef), tx.get(itemRef)]);
+      if (!orderSnap.exists() || !itemSnap.exists()) {
+        throw new BusinessRuleError('Pedido ou item não encontrado.');
+      }
+
+      const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) };
+      const item = { id: itemSnap.id, ...(itemSnap.data() as Omit<OrderItem, 'id'>) };
+
+      if (order.status !== OrderStatus.FATURADO && order.status !== OrderStatus.CONCLUIDO) {
+        throw new BusinessRuleError(
+          'Entregas parciais pós-NF-e só podem ser registradas em pedidos já Faturados.'
+        );
+      }
+
+      const prevDelivered = Math.max(0, item.deliveredQuantity ?? 0);
+      const remaining = Math.max(0, item.quantity - prevDelivered);
+      if (parsed.quantityDelivered > remaining) {
+        throw new BusinessRuleError(
+          `Quantidade entregue (${parsed.quantityDelivered}) excede o saldo a entregar (${remaining} ${item.unit}).`
+        );
+      }
+
+      const nextDelivered = prevDelivered + parsed.quantityDelivered;
+
+      tx.update(itemRef, {
+        deliveredQuantity: nextDelivered,
+        fulfillmentStatus:
+          nextDelivered >= item.quantity ? FulfillmentStatus.ENTREGUE : item.fulfillmentStatus,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'order_deliveries', deliveryId), {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        orderItemId: item.id,
+        productId: item.productId,
+        productCode: item.productCode,
+        productName: item.productName,
+        quantityDelivered: parsed.quantityDelivered,
+        deliveredAtIso: sanitizeText(parsed.deliveredAtIso, 20),
+        carrierOrReceiver: sanitizeText(parsed.carrierOrReceiver, 120),
+        notes: sanitizeText(parsed.notes, 500),
+        actorUid: session.authUid,
+        actorName: sanitizeText(session.activeName, 120),
+        isDemo: order.isDemo,
+        authorizedEmails,
+        createdByUid: session.authUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'audit_logs', auditId), {
+        module: AuditModule.FATURAMENTO,
+        action: 'ENTREGA_PARCIAL_REGISTRADA',
+        entityType: 'OrderDelivery',
+        entityId: deliveryId,
+        summary: `Entrega parcial (${parsed.quantityDelivered} ${item.unit}) de "${item.productName}" no pedido ${order.orderNumber}.`,
+        changeDetails: `Entregue acumulado: ${nextDelivered}/${item.quantity}; Recebedor: ${parsed.carrierOrReceiver}`,
+        actorUid: session.authUid,
+        actorName: sanitizeText(session.activeName, 120),
+        actorEmail: sanitizeText(session.activeEmail, 160),
+        actorRole: session.activeRole,
+        isDemo: order.isDemo,
+        authorizedEmails: [BOOTSTRAPPED_ADMIN_EMAIL],
+        createdByUid: session.authUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    return deliveryId;
+  } catch (error) {
+    if (error instanceof BusinessRuleError) throw error;
+    handleFirestoreError(error, OperationType.WRITE, `order_deliveries/${deliveryId}`);
+  }
+}
+
+// =========================================================================
+// Idempotent Legacy Bundle Importers (Explicit Confirmation Only)
+// =========================================================================
+
+export async function commitLegacyCatalogIdempotent(params: {
+  session: ActingSession;
+  preview: LegacyImportReconciliationPreview;
+  staffDirectory: StaffMember[];
+  existingCostIds?: Set<string>;
+  includeOnlyNew?: boolean;
+  onProgress?: (done: number, total: number, stage: string) => void;
+}): Promise<{ productsWritten: number; costsWritten: number; skippedExisting: number }> {
+  const {
+    session,
+    preview,
+    staffDirectory,
+    existingCostIds = new Set<string>(),
+    includeOnlyNew = true,
+    onProgress,
+  } = params;
+  assertPermission(session.activeRole, 'IMPORT_EXPORT_DATA', 'importar catálogo legado Agro Real');
+
+  const toWrite = includeOnlyNew
+    ? preview.preparedItems.filter((item) => !item.alreadyInFirestore)
+    : preview.preparedItems;
+  const skippedExisting = preview.preparedItems.length - toWrite.length;
+
+  const authorizedEmails = buildAuthorizedEmails(staffDirectory, [session.authEmail]);
+  const costItems = preview.preparedItems.filter(
+    (item) =>
+      (!includeOnlyNew || !existingCostIds.has(item.stableId)) &&
+      (item.purchaseCostCents > 0 ||
+        item.arrivalCostCents > 0 ||
+        item.markupBps > 0 ||
+        item.simplesBps > 0 ||
+        item.beforeTaxValueCents > 0)
+  );
+
+  if (toWrite.length === 0 && costItems.length === 0) {
+    return { productsWritten: 0, costsWritten: 0, skippedExisting };
+  }
+
+  const totalOps = toWrite.length + costItems.length;
+  let completed = 0;
+
+  try {
+    // 1. Write products in batches of 250 using deterministic IDs (0 cross-doc exists() lookups)
+    for (let i = 0; i < toWrite.length; i += 250) {
+      const slice = toWrite.slice(i, i + 250);
+      const batch = writeBatch(db);
+      for (const item of slice) {
+        batch.set(
+          doc(db, 'products', item.stableId),
+          {
+            internalCode: sanitizeText(item.internalCode, 40),
+            sku: sanitizeText(item.sku, 60),
+            name: sanitizeText(item.name, 160),
+            description: sanitizeText(
+              item.areaTag ? `Área/Grupo legado: ${item.areaTag}` : 'Item importado do catálogo oficial Agro Real',
+              1000
+            ),
+            category: sanitizeText(item.category, 80),
+            brand: sanitizeText(item.brand, 80),
+            unit: sanitizeText(item.unit, 20),
+            barcode: '',
+            imageUrl: '',
+            salePriceCents: item.resolvedSalePriceCents,
+            priceMatrixCents: item.priceMatrixCents,
+            priceUpdatedTableCents: item.priceUpdatedTableCents,
+            areaTag: sanitizeText(item.areaTag, 120),
+            commercialChannel: sanitizeText(item.commercialChannel, 60),
+            hasPriceConflict: item.hasPriceConflict,
+            operationalClassification: item.operationalClassification,
+            stockInitialized: false,
+            physicalStock: 0,
+            secondaryWarehouseStock: 0,
+            reservedStock: 0,
+            availableStock: 0,
+            minStock: 0,
+            supplierId: '',
+            supplierName: item.brand,
+            commercialInfo: sanitizeText(
+              item.resolvedSalePriceCents === 0
+                ? 'Aguardando precificação — importado da base legada'
+                : 'Reconciliado da base MATRIZ + PREÇOS ATUALIZADOS',
+              500
+            ),
+            internalNotes: sanitizeText(
+              item.stockQuarantinedReason
+                ? `Saldo legado em quarentena: ${item.stockQuarantinedReason}`
+                : '',
+              500
+            ),
+            maxDiscountBps: 1000,
+            active: item.active,
+            isDemo: false,
+            authorizedEmails,
+            createdByUid: session.authUid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: false }
+        );
+      }
+      await batch.commit();
+      completed += slice.length;
+      onProgress?.(completed, totalOps, 'Gravando catálogo de produtos...');
+    }
+
+    // 2. Write restricted product_costs in chunks of <= 10 (each create evaluates 1 exists(product) <= 20 limit)
+    for (let i = 0; i < costItems.length; i += 10) {
+      const slice = costItems.slice(i, i + 10);
+      const costBatch = writeBatch(db);
+      for (const item of slice) {
+        costBatch.set(doc(db, 'product_costs', item.stableId), {
+          productId: item.stableId,
+          costPriceCents: item.purchaseCostCents,
+          transferBps: item.transferBps,
+          arrivalCostCents: item.arrivalCostCents,
+          markupBps: item.markupBps,
+          simplesBps: item.simplesBps,
+          beforeTaxValueCents: item.beforeTaxValueCents,
+          pricingAuditNote: sanitizeText(
+            item.hasPriceConflict
+              ? `MATRIZ R$ ${(item.priceMatrixCents / 100).toFixed(2)} vs ATUALIZADO R$ ${(item.priceUpdatedTableCents / 100).toFixed(2)}`
+              : 'Consistente entre planilhas',
+            300
+          ),
+          lastPurchaseDoc: 'PREÇOS ATUALIZADOS / FORMAÇÃO',
+          internalMarginNotes: sanitizeText(
+            `Transf ${(item.transferBps / 100).toFixed(2)}% · Markup ${(item.markupBps / 100).toFixed(2)}% · Simples ${(item.simplesBps / 100).toFixed(2)}%`,
+            300
+          ),
+          isDemo: false,
+          createdByUid: session.authUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await costBatch.commit();
+      completed += slice.length;
+      onProgress?.(completed, totalOps, 'Gravando custos e formação de preço...');
+    }
+
+    await recordAuditLog({
+      session,
+      module: AuditModule.IMPORTACAO,
+      action: 'IMPORTACAO_LEGADO_CATALOGO',
+      entityType: 'ProductBatch',
+      entityId: generateSafeId('leg'),
+      summary: `Importação idempotente de ${toWrite.length} produtos legados (${costItems.length} formações de preço; ${skippedExisting} já existentes preservados).`,
+      changeDetails: `Ativos: ${preview.activeProductsCount}; Aguardando precificação: ${preview.inactiveUnpricedCount}; Conflitos de preço sinalizados: ${preview.priceConflictCount}`,
+    });
+
+    return { productsWritten: toWrite.length, costsWritten: costItems.length, skippedExisting };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'products/legacy-import');
+  }
+}
+
+export async function commitLegacyInitialStockIdempotent(params: {
+  session: ActingSession;
+  preview: LegacyImportReconciliationPreview;
+  existingProducts: Product[];
+  staffDirectory: StaffMember[];
+  onProgress?: (done: number, total: number) => void;
+}): Promise<{ initializedCount: number; skippedAlreadyInitialized: number }> {
+  const { session, preview, existingProducts, staffDirectory, onProgress } = params;
+  assertPermission(session.activeRole, 'IMPORT_EXPORT_DATA', 'implantar estoque inicial legado');
+
+  const existingById = new Map(existingProducts.map((p) => [p.id, p]));
+  const eligible = preview.preparedItems.filter(
+    (item) =>
+      item.operationalClassification === OperationalClassification.ESTOQUE_PROPRIO &&
+      typeof item.initialStockQty === 'number' &&
+      item.initialStockQty > 0 &&
+      !item.stockQuarantinedReason
+  );
+
+  const authorizedEmails = buildAuthorizedEmails(staffDirectory, [session.authEmail]);
+  let initializedCount = 0;
+  let skippedAlreadyInitialized = 0;
+
+  for (let i = 0; i < eligible.length; i++) {
+    const item = eligible[i];
+    const currentProd = existingById.get(item.stableId);
+    if (currentProd?.stockInitialized) {
+      skippedAlreadyInitialized += 1;
+      onProgress?.(i + 1, eligible.length);
+      continue;
+    }
+
+    const movId = buildStableStockMovementId(item.internalCode, 'MATRIZ_INICIAL');
+    const qty = Math.round(item.initialStockQty ?? 0);
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const prodRef = doc(db, 'products', item.stableId);
+        const movRef = doc(db, 'stock_movements', movId);
+        const [pSnap, mSnap] = await Promise.all([tx.get(prodRef), tx.get(movRef)]);
+        if (!pSnap.exists()) return;
+        const pData = pSnap.data() as Omit<Product, 'id'>;
+        if (pData.stockInitialized || mSnap.exists()) {
+          skippedAlreadyInitialized += 1;
+          return;
+        }
+        tx.update(prodRef, {
+          stockInitialized: true,
+          physicalStock: qty,
+          reservedStock: 0,
+          availableStock: qty,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(movRef, {
+          productId: item.stableId,
+          productCode: pData.internalCode,
+          productName: pData.name,
+          category: pData.category,
+          unit: pData.unit,
+          movementType: StockMovementType.ESTOQUE_INICIAL,
+          warehouseOrigin: 'Planilha MATRIZ - PRODUTOS LOJA',
+          warehouseDestination: 'Depósito Matriz BR-040',
+          quantity: qty,
+          previousPhysical: 0,
+          resultingPhysical: qty,
+          previousReserved: 0,
+          resultingReserved: 0,
+          previousAvailable: 0,
+          resultingAvailable: qty,
+          orderId: '',
+          orderNumber: '',
+          referenceDoc: 'MATRIZ-ESTOQUE-INICIAL',
+          justification: 'Implantação segura e idempotente de saldo positivo validado da planilha MATRIZ.',
+          actorUid: session.authUid,
+          actorName: sanitizeText(session.activeName, 120),
+          actorRole: session.activeRole,
+          isDemo: false,
+          authorizedEmails,
+          createdByUid: session.authUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        initializedCount += 1;
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `stock_movements/${movId}`);
+    }
+    onProgress?.(i + 1, eligible.length);
+  }
+
+  // Also mark active ESTOQUE_PROPRIO items explicitly confirmed with ESTOQUE = 0 in MATRIZ
+  // as stockInitialized: true (keeping negative, blank, and artificial stocks uninitialized).
+  const explicitZeroEligible = preview.preparedItems.filter(
+    (item) =>
+      item.operationalClassification === OperationalClassification.ESTOQUE_PROPRIO &&
+      item.active &&
+      item.initialStockQty === 0 &&
+      !item.stockQuarantinedReason
+  );
+  const zeroToUpdate = explicitZeroEligible.filter((item) => {
+    const prod = existingById.get(item.stableId);
+    return (
+      Boolean(prod) &&
+      !prod!.stockInitialized &&
+      prod!.physicalStock === 0 &&
+      prod!.reservedStock === 0
+    );
+  });
+
+  let zeroConfirmedCount = 0;
+  try {
+    for (let i = 0; i < zeroToUpdate.length; i += 250) {
+      const slice = zeroToUpdate.slice(i, i + 250);
+      const batch = writeBatch(db);
+      for (const item of slice) {
+        batch.update(doc(db, 'products', item.stableId), {
+          stockInitialized: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      zeroConfirmedCount += slice.length;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'products/explicit-zero-stock-init');
+  }
+
+  if (initializedCount > 0 || zeroConfirmedCount > 0) {
+    await recordAuditLog({
+      session,
+      module: AuditModule.ESTOQUE,
+      action: 'ESTOQUE_INICIAL_LEGADO_IMPLANTADO',
+      entityType: 'StockBatch',
+      entityId: generateSafeId('stk'),
+      summary: `${initializedCount} saldos positivos implantados (${skippedAlreadyInitialized} já inicializados preservados) e ${zeroConfirmedCount} saldos zero confirmados na MATRIZ.`,
+      changeDetails: `Saldos negativos, em branco e artificiais (10M/99k) permanecem bloqueados/não implantados para conferência física.`,
+    });
+  }
+
+  return { initializedCount: initializedCount + zeroConfirmedCount, skippedAlreadyInitialized };
+}
+
+export async function commitLegacyFinanceAndCompanyBaseline(params: {
+  session: ActingSession;
+  bundle: LegacyBundleData;
+  staffDirectory: StaffMember[];
+}): Promise<{ suppliersCreated: number; accountsCreated: number; entriesCreated: number }> {
+  const { session, bundle, staffDirectory } = params;
+  assertPermission(session.activeRole, 'IMPORT_EXPORT_DATA', 'importar baseline financeiro e cadastral');
+  const authorizedEmails = buildAuthorizedEmails(staffDirectory, [session.authEmail]);
+
+  let suppliersCreated = 0;
+  let accountsCreated = 0;
+  let entriesCreated = 0;
+
+  try {
+    // 1. Update global settings with corporate registration + goals
+    const settingsRef = doc(db, 'settings', 'global');
+    const settingsSnap = await getDoc(settingsRef);
+    const settingsFields = {
+      companyName: sanitizeText(bundle.company.companyName, 160),
+      legalName: sanitizeText(bundle.company.legalName, 160),
+      cnpj: sanitizeText(bundle.company.cnpj, 24),
+      stateRegistration: sanitizeText(bundle.company.stateRegistration, 32),
+      email: sanitizeText(bundle.company.email, 160),
+      cep: sanitizeText(bundle.company.cep, 16),
+      phone: sanitizeText(bundle.company.phone, 32),
+      address: sanitizeText(bundle.company.address, 240),
+      annualSalesGoalCents: bundle.gestao2025.annualGoalCents,
+      monthlySalesGoalCents: bundle.gestao2025.monthlyGoalCents,
+      quarterlySalesGoalCents: bundle.gestao2025.quarterlyGoalCents,
+      updatedByName: sanitizeText(session.activeName, 120),
+      authorizedEmails,
+      updatedAt: serverTimestamp(),
+    };
+    if (settingsSnap.exists()) {
+      await updateDoc(settingsRef, settingsFields);
+    } else {
+      await setDoc(settingsRef, {
+        ...settingsFields,
+        tradeRepresentationNotes:
+          'Revendedor autorizado DELAVAL · Representante comercial CRV LAGOA',
+        allowNegativeStock: false,
+        enableMultiWarehouse: true,
+        requireFiscalDocForBilling: true,
+        defaultMaxSellerDiscountBps: 800,
+        defaultPaymentTerms: ['À Vista PIX/Transferência', 'Boleto 30 dias'],
+        createdByUid: session.authUid,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    // 2. Suppliers identified in CONTAS 2025 (idempotent)
+    for (const sup of bundle.contas2025.identifiedSuppliers) {
+      const id = buildStableSupplierId(sup.code);
+      const ref = doc(db, 'suppliers', id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          code: sanitizeText(sup.code, 32),
+          name: sanitizeText(sup.name, 140),
+          tradeName: sanitizeText(sup.name, 140),
+          cnpj: '',
+          relationshipType: sup.relationshipType,
+          contactName: '',
+          phone: '',
+          email: '',
+          city: '',
+          state: 'MG',
+          notes: 'Fornecedor identificado na planilha financeira CONTAS 2025.',
+          active: true,
+          isDemo: false,
+          authorizedEmails,
+          createdByUid: session.authUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        suppliersCreated += 1;
+      }
+    }
+
+    // 3. Bank accounts (Conta 1 + Conta 2)
+    for (const acc of bundle.contas2025.bankAccounts) {
+      const ref = doc(db, 'bank_accounts', acc.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          name: sanitizeText(acc.name, 80),
+          bankName: 'Banco Agro Real',
+          accountNumber: acc.id === 'conta_1_principal' ? 'Conta 1' : 'Conta 2',
+          balanceCents: acc.balanceCents,
+          referenceDateIso: '2026-11-30',
+          active: true,
+          isDemo: false,
+          authorizedEmails,
+          createdByUid: session.authUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        accountsCreated += 1;
+      }
+    }
+
+    // 4. Consolidated CONTAS 2025 baseline entries (idempotent)
+    const baselineEntries: Array<{
+      id: string;
+      entryType: 'RECEITA_REALIZADA' | 'RECEITA_PREVISTA' | 'DESPESA' | 'ATRASADO';
+      category: string;
+      description: string;
+      counterpartyName: string;
+      paymentMethod: FinancialPaymentMethod;
+      amountCents: number;
+      budgetCents: number;
+      dueDateIso: string;
+      paidDateIso: string;
+      status: FinancialEntryStatus;
+    }> = [
+      {
+        id: buildStableFinancialId('ATRASADOS_TOTAL_20261130'),
+        entryType: 'ATRASADO',
+        category: 'CARTEIRA ATRASADA',
+        description: 'Carteira consolidada de boletos/títulos em atraso (CONTAS 2025 · 30/11/2026)',
+        counterpartyName: 'Carteira de Clientes',
+        paymentMethod: 'BOLETO',
+        amountCents: bundle.contas2025.summaryTotals.overdueReceivableCents,
+        budgetCents: 0,
+        dueDateIso: '2026-11-30',
+        paidDateIso: '',
+        status: 'ATRASADO',
+      },
+      {
+        id: buildStableFinancialId('A_RECEBER_FUTURO_20261130'),
+        entryType: 'RECEITA_PREVISTA',
+        category: 'CARTEIRA A RECEBER',
+        description: 'Carteira futura a receber consolidada (CONTAS 2025 · Dez/2026–Mai/2027)',
+        counterpartyName: 'Carteira de Clientes',
+        paymentMethod: 'BOLETO',
+        amountCents: bundle.contas2025.summaryTotals.futureReceivableCents,
+        budgetCents: 0,
+        dueDateIso: '2027-05-20',
+        paidDateIso: '',
+        status: 'PENDENTE',
+      },
+      {
+        id: buildStableFinancialId('A_PAGAR_FUTURO_20261130'),
+        entryType: 'DESPESA',
+        category: 'FORNECEDOR',
+        description: 'Compromissos futuros a pagar consolidados (CONTAS 2025)',
+        counterpartyName: 'Fornecedores Diversos',
+        paymentMethod: 'BOLETO',
+        amountCents: bundle.contas2025.summaryTotals.futurePayableCents,
+        budgetCents: 0,
+        dueDateIso: '2026-12-31',
+        paidDateIso: '',
+        status: 'PENDENTE',
+      },
+      ...bundle.contas2025.revenuesByMethod
+        .filter((r) => r.realizedCents > 0 || r.budgetCents > 0)
+        .map((r) => ({
+          id: buildStableFinancialId(`OUT_REC_${r.method}`),
+          entryType: 'RECEITA_REALIZADA' as const,
+          category: 'VENDAS OUTUBRO',
+          description: `Receita realizada Outubro via ${r.method} (CONTAS 2025)`,
+          counterpartyName: 'Vendas Agro Real',
+          paymentMethod: (r.method === 'CARTÃO' ? 'CARTAO' : r.method === 'CRV LAGOA' ? 'CRV_LAGOA' : r.method) as FinancialPaymentMethod,
+          amountCents: r.realizedCents,
+          budgetCents: r.budgetCents,
+          dueDateIso: '2026-10-31',
+          paidDateIso: '2026-10-31',
+          status: 'PAGO' as const,
+        })),
+    ];
+
+    for (const item of baselineEntries) {
+      const ref = doc(db, 'financial_entries', item.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          entryType: item.entryType,
+          category: item.category,
+          description: item.description,
+          counterpartyName: item.counterpartyName,
+          paymentMethod: item.paymentMethod,
+          amountCents: item.amountCents,
+          budgetCents: item.budgetCents,
+          dueDateIso: item.dueDateIso,
+          paidDateIso: item.paidDateIso,
+          status: item.status,
+          responsibleName: 'Administração Agro Real',
+          bankAccountId: 'conta_1_principal',
+          orderId: '',
+          referenceDoc: 'CONTAS-2025',
+          notes: 'Baseline financeiro consolidado importado de CONTAS 2025.',
+          isDemo: false,
+          authorizedEmails,
+          createdByUid: session.authUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        entriesCreated += 1;
+      }
+    }
+
+    await recordAuditLog({
+      session,
+      module: AuditModule.FINANCEIRO,
+      action: 'BASELINE_FINANCEIRO_IMPORTADO',
+      entityType: 'FinanceBatch',
+      entityId: generateSafeId('finb'),
+      summary: `Baseline cadastral e financeiro importado (${suppliersCreated} fornecedores, ${accountsCreated} contas, ${entriesCreated} lançamentos).`,
+      changeDetails: `CNPJ ${bundle.company.cnpj} e metas anuais sincronizadas em Configurações.`,
+    });
+
+    return { suppliersCreated, accountsCreated, entriesCreated };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'financial_entries/baseline');
+  }
+}
+

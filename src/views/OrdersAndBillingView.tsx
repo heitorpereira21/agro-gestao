@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Download,
+  Edit3,
   Eye,
   FileText,
   PlusCircle,
@@ -18,7 +19,13 @@ import {
   Textarea,
 } from '../components/ui/Primitives';
 import { useApp } from '../context/AppContext';
-import { getAllowedStatusTransitions, hasPermission } from '../domain/permissions';
+import { computePendingDeliveryQty } from '../domain/financeRules';
+import {
+  canAccessOrderRecord,
+  canSellerEditOrderContents,
+  getAllowedStatusTransitions,
+  hasPermission,
+} from '../domain/permissions';
 import {
   AppSection,
   BILLING_ROUTE_LABELS,
@@ -29,22 +36,28 @@ import {
 } from '../domain/types';
 import { formatCurrency, formatDateTimeBR } from '../lib/utils';
 import { exportOrdersWorkbook, generateOrderPdf } from '../services/exportService';
-import { transitionOrderStatusTransaction } from '../services/firestoreService';
+import {
+  registerOrderDeliveryTransaction,
+  transitionOrderStatusTransaction,
+} from '../services/firestoreService';
 
 interface OrdersAndBillingViewProps {
   mode: 'orders' | 'billing-queue';
   onNavigate: (section: AppSection) => void;
+  onEditDraftOrder?: (order: Order) => void;
 }
 
 export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
   mode,
   onNavigate,
+  onEditDraftOrder,
 }) => {
   const {
     session,
     visibleOrders,
     orderItems,
     orderHistory,
+    orderDeliveries,
     staffDirectory,
     settings,
   } = useApp();
@@ -64,7 +77,13 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
   const [justification, setJustification] = useState('');
   const [processing, setProcessing] = useState(false);
 
-  if (!session) return null;
+  // Post-NF-e Partial Delivery state (INSERVICE model)
+  const [deliveryItemId, setDeliveryItemId] = useState('');
+  const [deliveryQty, setDeliveryQty] = useState('1');
+  const [deliveryDateIso, setDeliveryDateIso] = useState(() => new Date().toISOString().slice(0, 10));
+  const [deliveryReceiver, setDeliveryReceiver] = useState('');
+  const [deliveryNotes, setDeliveryNotes] = useState('');
+  const [savingDelivery, setSavingDelivery] = useState(false);
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -111,9 +130,11 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
   }, [activeOrderLive, orderHistory]);
 
   const allowedTransitions = useMemo(() => {
-    if (!activeOrderLive) return [];
+    if (!session || !activeOrderLive) return [];
     return getAllowedStatusTransitions(session.activeRole, activeOrderLive.status);
-  }, [activeOrderLive, session.activeRole]);
+  }, [activeOrderLive, session]);
+
+  if (!session) return null;
 
   const openOrderModal = (ord: Order) => {
     setSelectedOrder(ord);
@@ -124,6 +145,13 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
     setExternalPartnerRef(ord.externalPartnerRef);
     setBillingNotes(ord.billingNotes);
     setJustification('');
+    const firstPending = orderItems.find(
+      (i) => i.orderId === ord.id && computePendingDeliveryQty(i) > 0
+    );
+    setDeliveryItemId(firstPending?.id ?? '');
+    setDeliveryQty('1');
+    setDeliveryReceiver(ord.clientName);
+    setDeliveryNotes('');
   };
 
   const handleProcessTransition = async (e: React.FormEvent) => {
@@ -171,6 +199,37 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
     targetStatus === OrderStatus.CONCLUIDO ||
     mode === 'billing-queue';
 
+  const selectedDeliveries = activeOrderLive
+    ? orderDeliveries.filter((d) => d.orderId === activeOrderLive.id)
+    : [];
+
+  const handleRegisterPartialDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeOrderLive || !deliveryItemId) return;
+    setSavingDelivery(true);
+    try {
+      await registerOrderDeliveryTransaction({
+        session,
+        staffDirectory,
+        rawValues: {
+          orderId: activeOrderLive.id,
+          orderItemId: deliveryItemId,
+          quantityDelivered: Number(deliveryQty),
+          deliveredAtIso: deliveryDateIso,
+          carrierOrReceiver: deliveryReceiver,
+          notes: deliveryNotes,
+        },
+      });
+      toast.success('Entrega parcial pós-NF-e registrada no pedido.');
+      setDeliveryQty('1');
+      setDeliveryNotes('');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao registrar entrega parcial.');
+    } finally {
+      setSavingDelivery(false);
+    }
+  };
+
   return (
     <div
       data-tour={mode === 'billing-queue' ? 'billing' : 'orders'}
@@ -211,9 +270,9 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
 
       {/* Note about fiscal integration architecture (Section 9) */}
       {mode === 'billing-queue' && (
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-xl border border-[#C8DAEE] bg-[#EFF4FA]/60 px-4 py-3 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
           <span>
-            <strong>Regra de Faturamento:</strong> A confirmação de status{' '}
+            <strong className="text-[#103E70]">Regra de Faturamento:</strong> A confirmação de status{' '}
             <strong>Faturado</strong> realiza a baixa definitiva dos itens de Estoque Próprio.
             Itens de Representação Comercial (ex: CRV Lagoa) e Terceiros exigem o protocolo de
             encaminhamento sem afetar o estoque físico da Agro Real.
@@ -226,7 +285,7 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
         data-tour={mode === 'billing-queue' ? 'billing-processing' : undefined}
         className="space-y-6"
       >
-      <div className="rounded-xl border border-slate-200 bg-white p-4 grid grid-cols-1 md:grid-cols-12 gap-3">
+      <div className="rounded-xl border border-[#DCE4EE] bg-white p-4 shadow-xs grid grid-cols-1 md:grid-cols-12 gap-3">
         <div className="md:col-span-5 relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <Input
@@ -274,6 +333,7 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
       {/* Orders Table */}
       {filteredOrders.length === 0 ? (
         <EmptyState
+          showBrandMark
           title="Nenhum pedido encontrado para este filtro"
           description={
             mode === 'billing-queue'
@@ -290,11 +350,11 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
           }
         />
       ) : (
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="rounded-xl border border-[#DCE4EE] bg-white shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                <tr className="border-b border-[#DCE4EE] bg-[#F0F4F9] text-xs font-semibold text-slate-700">
                   <th className="py-3 px-4">Nº Pedido / Data</th>
                   <th className="py-3 px-4">Cliente / Localidade</th>
                   <th className="py-3 px-4">Vendedor / Pagamento</th>
@@ -304,9 +364,9 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
                   <th className="py-3 px-4 text-right">Ações</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-[#EFF4FA] text-sm">
                 {filteredOrders.map((ord) => (
-                  <tr key={ord.id} className="hover:bg-slate-50/80">
+                  <tr key={ord.id} className="hover:bg-[#F6F8FB]">
                     <td className="py-3 px-4 whitespace-nowrap">
                       <p className="font-mono text-xs font-semibold text-slate-900">
                         {ord.orderNumber}
@@ -344,6 +404,25 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        {onEditDraftOrder &&
+                          canSellerEditOrderContents(session.activeRole, ord.status) &&
+                          canAccessOrderRecord(
+                            session.activeRole,
+                            session.activeEmail,
+                            session.activeStaffId,
+                            ord
+                          ) && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => onEditDraftOrder(ord)}
+                              title="Editar itens e condições deste rascunho"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              {ord.returnReason ? 'Corrigir' : 'Editar'}
+                            </Button>
+                          )}
                         <Button
                           type="button"
                           size="sm"
@@ -399,7 +478,7 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
         {activeOrderLive && (
           <div className="space-y-6">
             {/* Summary Strip */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-[#F6F8FB] border border-[#DCE4EE] text-xs">
               <div>
                 <p className="text-slate-500">Status Atual</p>
                 <div className="mt-1">
@@ -420,28 +499,78 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
               </div>
               <div>
                 <p className="text-slate-500">Total Confirmado</p>
-                <p className="text-base font-bold font-mono text-[#14532d] tabular-nums mt-0.5">
+                <p className="text-base font-bold font-mono text-[#103E70] tabular-nums mt-0.5">
                   {formatCurrency(activeOrderLive.totalCents)}
                 </p>
               </div>
             </div>
 
             {activeOrderLive.returnReason && (
-              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                <strong>Motivo de devolução / cancelamento registrado:</strong>{' '}
-                {activeOrderLive.returnReason}
+              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+                <div>
+                  <strong>Motivo de devolução / cancelamento registrado:</strong>{' '}
+                  {activeOrderLive.returnReason}
+                </div>
+                {onEditDraftOrder &&
+                  canSellerEditOrderContents(session.activeRole, activeOrderLive.status) &&
+                  canAccessOrderRecord(
+                    session.activeRole,
+                    session.activeEmail,
+                    session.activeStaffId,
+                    activeOrderLive
+                  ) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        const target = activeOrderLive;
+                        setSelectedOrder(null);
+                        onEditDraftOrder(target);
+                      }}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Corrigir Pedido
+                    </Button>
+                  )}
               </div>
             )}
+
+            {!activeOrderLive.returnReason &&
+              onEditDraftOrder &&
+              canSellerEditOrderContents(session.activeRole, activeOrderLive.status) &&
+              canAccessOrderRecord(
+                session.activeRole,
+                session.activeEmail,
+                session.activeStaffId,
+                activeOrderLive
+              ) && (
+                <div className="p-3.5 rounded-lg bg-[#EFF4FA]/60 border border-[#C8DAEE] flex items-center justify-between gap-3 text-xs text-slate-700">
+                  <span>Este pedido está em Rascunho e pode ser editado antes do envio.</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const target = activeOrderLive;
+                      setSelectedOrder(null);
+                      onEditDraftOrder(target);
+                    }}
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    Editar Rascunho
+                  </Button>
+                </div>
+              )}
 
             {/* Preserved Historical Order Items */}
             <div>
               <h3 className="text-sm font-semibold text-slate-900 mb-2">
                 Itens Confirmados no Pedido ({selectedItems.length})
               </h3>
-              <div className="rounded-lg border border-slate-200 overflow-x-auto">
+              <div className="rounded-lg border border-[#DCE4EE] overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-600">
+                    <tr className="bg-[#F0F4F9] border-b border-[#DCE4EE] font-semibold text-slate-700">
                       <th className="py-2.5 px-3">Código</th>
                       <th className="py-2.5 px-3">Produto</th>
                       <th className="py-2.5 px-3">Classificação</th>
@@ -451,7 +580,7 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
                       <th className="py-2.5 px-3 text-right">Subtotal</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-[#EFF4FA]">
                     {selectedItems.map((it) => (
                       <tr key={it.id}>
                         <td className="py-2.5 px-3 font-mono font-medium">{it.productCode}</td>
@@ -489,7 +618,7 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
             {allowedTransitions.length > 0 && (
               <form
                 onSubmit={handleProcessTransition}
-                className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-4"
+                className="p-4 rounded-xl border border-[#DCE4EE] bg-[#F6F8FB] space-y-4"
               >
                 <h3 className="text-sm font-semibold text-slate-900 font-display">
                   Processar Fluxo Operacional / Faturamento
@@ -593,12 +722,145 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
               </form>
             )}
 
+            {/* Post-NF-e Partial Deliveries (INSERVICE model) */}
+            {(activeOrderLive.status === OrderStatus.FATURADO ||
+              activeOrderLive.status === OrderStatus.CONCLUIDO) && (
+              <div className="p-4 rounded-xl border border-[#DCE4EE] bg-white space-y-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 font-display">
+                    Entregas Parciais pós-NF-e (Controle Modelo Inservice)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Baixe entregas fracionadas realizadas após o faturamento sem perder o saldo a entregar
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-[#DCE4EE] overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#F0F4F9] border-b border-[#DCE4EE] font-semibold text-slate-700">
+                        <th className="py-2 px-3">Produto</th>
+                        <th className="py-2 px-3 text-right">Faturado</th>
+                        <th className="py-2 px-3 text-right">Já Entregue</th>
+                        <th className="py-2 px-3 text-right">Saldo a Entregar</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EFF4FA]">
+                      {selectedItems.map((it) => {
+                        const delivered = it.deliveredQuantity ?? 0;
+                        const pending = computePendingDeliveryQty(it);
+                        return (
+                          <tr key={it.id}>
+                            <td className="py-2 px-3 font-medium text-slate-900">
+                              {it.productCode} · {it.productName}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums">
+                              {it.quantity} {it.unit}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono text-emerald-700 tabular-nums">
+                              {delivered} {it.unit}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono font-semibold text-amber-800 tabular-nums">
+                              {pending} {it.unit}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {selectedItems.some((i) => computePendingDeliveryQty(i) > 0) && (
+                  <form
+                    onSubmit={handleRegisterPartialDelivery}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end bg-[#F6F8FB] p-3 rounded-lg border border-[#DCE4EE]"
+                  >
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Item Entregue
+                      </label>
+                      <Select
+                        value={deliveryItemId}
+                        onChange={(e) => setDeliveryItemId(e.target.value)}
+                      >
+                        <option value="">Selecione...</option>
+                        {selectedItems
+                          .filter((i) => computePendingDeliveryQty(i) > 0)
+                          .map((i) => (
+                            <option key={i.id} value={i.id}>
+                              {i.productName} (Saldo: {computePendingDeliveryQty(i)})
+                            </option>
+                          ))}
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Qtd
+                      </label>
+                      <Input
+                        type="number"
+                        min={1}
+                        value={deliveryQty}
+                        onChange={(e) => setDeliveryQty(e.target.value)}
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Data
+                      </label>
+                      <Input
+                        type="date"
+                        value={deliveryDateIso}
+                        onChange={(e) => setDeliveryDateIso(e.target.value)}
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Recebedor
+                      </label>
+                      <Input
+                        value={deliveryReceiver}
+                        onChange={(e) => setDeliveryReceiver(e.target.value)}
+                        placeholder="Motorista/Fazenda"
+                        required
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Button
+                        type="submit"
+                        size="sm"
+                        className="w-full"
+                        disabled={savingDelivery || !deliveryItemId}
+                      >
+                        {savingDelivery ? 'Salvando...' : 'Registrar Entrega'}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+
+                {selectedDeliveries.length > 0 && (
+                  <div className="divide-y divide-[#EFF4FA] border border-[#DCE4EE] rounded-lg px-3 max-h-36 overflow-y-auto text-xs">
+                    {selectedDeliveries.map((d) => (
+                      <div key={d.id} className="py-2 flex items-center justify-between gap-2">
+                        <span>
+                          <strong>{d.deliveredAtIso}</strong> · {d.quantityDelivered}x {d.productName} (
+                          {d.carrierOrReceiver})
+                        </span>
+                        <span className="text-slate-500">{d.actorName}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Immutable Order Timeline */}
             <div>
               <h3 className="text-sm font-semibold text-slate-900 mb-2">
                 Histórico de Alterações do Pedido
               </h3>
-              <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg max-h-48 overflow-y-auto px-4">
+              <div className="divide-y divide-[#EFF4FA] border border-[#DCE4EE] rounded-lg max-h-48 overflow-y-auto px-4">
                 {selectedHistory.map((h) => (
                   <div key={h.id} className="py-2.5 text-xs flex items-start justify-between gap-4">
                     <div>

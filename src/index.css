@@ -2,27 +2,55 @@
 
 @layer base {
   :root {
-    --background: #f8faf9;
+    /* Agro Real Official Brand Tokens (extracted from official brand mark) */
+    --brand-navy: #103e70;
+    --brand-navy-hover: #0b2d52;
+    --brand-navy-deep: #0a223d;
+    --brand-navy-border: #163b63;
+    --brand-navy-tint: #eff4fa;
+    --brand-navy-tint-border: #c8daee;
+
+    --brand-crimson: #92141a;
+    --brand-crimson-hover: #741015;
+    --brand-crimson-tint: #fdf2f2;
+    --brand-crimson-tint-border: #f5c2c4;
+
+    /* Neutral Surfaces & Typography */
+    --background: #f6f8fb;
+    --surface-subtle: #f0f4f9;
     --foreground: #0f172a;
     --card: #ffffff;
     --card-foreground: #0f172a;
     --popover: #ffffff;
     --popover-foreground: #0f172a;
-    --primary: #14532d;
-    --primary-hover: #166534;
+
+    /* Semantic Role Aliases */
+    --primary: #103e70;
+    --primary-hover: #0b2d52;
     --primary-foreground: #ffffff;
-    --secondary: #f1f5f3;
+    --secondary: #f0f4f9;
     --secondary-foreground: #1e293b;
-    --muted: #f1f5f3;
+    --muted: #f0f4f9;
     --muted-foreground: #475569;
-    --accent: #ecfdf5;
-    --accent-foreground: #14532d;
-    --destructive: #dc2626;
+    --accent: #eff4fa;
+    --accent-foreground: #103e70;
+    --destructive: #92141a;
     --destructive-foreground: #ffffff;
-    --border: #e2e8f0;
+
+    /* Status Tokens (Strictly Separated from Brand Colors) */
+    --status-success: #15803d;
+    --status-warning: #b45309;
+    --status-danger: #92141a;
+
+    /* Elevation, Radius & Borders */
+    --border: #dce4ee;
     --input: #cbd5e1;
-    --ring: #166534;
+    --ring: #103e70;
+    --radius-sm: 0.375rem;
     --radius: 0.5rem;
+    --radius-lg: 0.75rem;
+    --shadow-card: 0 1px 2px 0 rgba(10, 34, 61, 0.04);
+    --shadow-popover: 0 12px 32px -8px rgba(10, 34, 61, 0.16);
   }
 
   * {
@@ -34,16 +62,27 @@
     color: var(--foreground);
     background-color: var(--background);
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
-  h1, h2, h3, h4, .font-display {
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     letter-spacing: -0.015em;
   }
 
-  .font-mono, .tabular-nums {
+  .font-mono,
+  .tabular-nums {
     font-family: 'IBM Plex Mono', monospace;
     font-variant-numeric: tabular-nums;
+  }
+
+  ::selection {
+    background-color: #dbeafe;
+    color: #0a223d;
   }
 }
 
@@ -51,8 +90,23 @@
   font-variant-numeric: tabular-nums;
 }
 
+.agro-card {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+@media print {
+  body {
+    background-color: #ffffff;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

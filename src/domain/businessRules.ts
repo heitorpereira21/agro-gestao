@@ -73,6 +73,11 @@ export function evaluateOrderDraft(params: {
     throw new BusinessRuleError('O pedido precisa conter ao menos um item.');
   }
 
+  const effectiveActorMaxDiscountBps =
+    typeof actorMaxDiscountBps === 'number' && Number.isFinite(actorMaxDiscountBps)
+      ? Math.max(0, actorMaxDiscountBps)
+      : 1000;
+
   let grossSubtotalCents = 0;
   let itemDiscountsCents = 0;
   let hasOwnStockItems = false;
@@ -94,11 +99,11 @@ export function evaluateOrderDraft(params: {
       throw new BusinessRuleError(`Desconto inválido no item "${product.name}".`);
     }
 
-    // Check product-level max discount for non-admins
+    // Check product-level max discount for non-admins (strictly preserving 0%)
     if (actorRole !== UserRole.ADMINISTRADOR && lineGross > 0) {
       const effectiveItemBps = Math.round((discountCents * 10000) / lineGross);
-      const allowedItemBps = Math.min(product.maxDiscountBps, actorMaxDiscountBps || 1000);
-      if (effectiveItemBps > allowedItemBps) {
+      const allowedItemBps = Math.min(product.maxDiscountBps, effectiveActorMaxDiscountBps);
+      if (effectiveItemBps > allowedItemBps || (allowedItemBps === 0 && discountCents > 0)) {
         throw new BusinessRuleError(
           `Desconto no item "${product.name}" (${(effectiveItemBps / 100).toFixed(1)}%) excede o limite autorizado (${(allowedItemBps / 100).toFixed(1)}%).`
         );
@@ -187,8 +192,8 @@ export function evaluateOrderDraft(params: {
   const totalDiscountCents = itemDiscountsCents + headerDiscountCents;
   if (actorRole !== UserRole.ADMINISTRADOR && grossSubtotalCents > 0 && totalDiscountCents > 0) {
     const totalBps = Math.round((totalDiscountCents * 10000) / grossSubtotalCents);
-    const maxBps = actorMaxDiscountBps || 1000;
-    if (totalBps > maxBps) {
+    const maxBps = effectiveActorMaxDiscountBps;
+    if (totalBps > maxBps || (maxBps === 0 && totalDiscountCents > 0)) {
       throw new BusinessRuleError(
         `Desconto total (${(totalBps / 100).toFixed(1)}%) ultrapassa a alçada máxima do vendedor (${(maxBps / 100).toFixed(1)}%).`
       );
@@ -307,7 +312,7 @@ export function computeStockTransition(params: {
       }
       physical = quantity;
       initialized = true;
-      effectiveQty = Math.max(1, quantity);
+      effectiveQty = quantity;
       break;
     }
 
@@ -891,6 +896,25 @@ export interface DashboardMetrics {
   }>;
 }
 
+export function filterOrdersByDateRange(
+  orders: Order[],
+  startDate?: Date | null,
+  endDate?: Date | null
+): Order[] {
+  if (!startDate && !endDate) return orders;
+  return orders.filter((order) => {
+    const created = toValidDate(order.createdAt);
+    if (!created) return false;
+    if (startDate && created < startDate) return false;
+    if (endDate) {
+      const endOfDay = new Date(endDate);
+      endOfDay.setHours(23, 59, 59, 999);
+      if (created > endOfDay) return false;
+    }
+    return true;
+  });
+}
+
 export function computeDashboardMetrics(params: {
   orders: Order[];
   products: Product[];
@@ -899,16 +923,7 @@ export function computeDashboardMetrics(params: {
 }): DashboardMetrics {
   const { orders, products, startDate, endDate } = params;
 
-  const filteredOrders = orders.filter((order) => {
-    const created = toValidDate(order.createdAt);
-    if (startDate && created && created < startDate) return false;
-    if (endDate && created) {
-      const endOfDay = new Date(endDate);
-      endOfDay.setHours(23, 59, 59, 999);
-      if (created > endOfDay) return false;
-    }
-    return true;
-  });
+  const filteredOrders = filterOrdersByDateRange(orders, startDate, endDate);
 
   let registeredOrdersValueCents = 0;
   let awaitingProcessingCount = 0;
@@ -1013,6 +1028,8 @@ export function computeDashboardMetrics(params: {
 export function aggregateProductSales(params: {
   orders: Order[];
   orderItems: OrderItem[];
+  startDate?: Date | null;
+  endDate?: Date | null;
 }): Array<{
   productId: string;
   productCode: string;
@@ -1024,7 +1041,8 @@ export function aggregateProductSales(params: {
   billedRevenueCents: number;
   pendingOrdersValueCents: number;
 }> {
-  const orderStatusMap = new Map(params.orders.map((o) => [o.id, o.status]));
+  const scopedOrders = filterOrdersByDateRange(params.orders, params.startDate, params.endDate);
+  const orderStatusMap = new Map(scopedOrders.map((o) => [o.id, o.status]));
   const map = new Map<
     string,
     {

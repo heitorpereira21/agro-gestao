@@ -12,7 +12,35 @@ import {
   Product,
   StockMovement,
 } from '../domain/types';
+import { BRAND_LOGO_SRC } from '../lib/mediaAssets';
 import { formatCurrency, formatDateTimeBR } from '../lib/utils';
+
+let cachedLogoDataUrl: string | null = null;
+
+function preloadBrandLogoDataUrl(): void {
+  if (typeof window === 'undefined' || cachedLogoDataUrl !== null) return;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || 1600;
+      canvas.height = img.naturalHeight || 738;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0);
+        cachedLogoDataUrl = canvas.toDataURL('image/png');
+      }
+    } catch {
+      // Fallback gracefully if canvas export fails
+    }
+  };
+  img.src = BRAND_LOGO_SRC;
+}
+
+if (typeof window !== 'undefined') {
+  preloadBrandLogoDataUrl();
+}
 
 export function exportRowsToExcel(
   sheetName: string,
@@ -216,29 +244,66 @@ export function exportClientsWorkbook(clients: Client[]): void {
   exportRowsToExcel('Clientes', 'carteira_clientes_agro_real', rows);
 }
 
+export function exportLegacyInconsistencies(
+  inconsistencies: Array<{
+    severity: string;
+    category: string;
+    code: string;
+    name: string;
+    source: string;
+    detail: string;
+  }>,
+  format: 'xlsx' | 'csv' = 'xlsx'
+): void {
+  const rows = inconsistencies.map((inc, index) => ({
+    Linha: index + 1,
+    Severidade: inc.severity,
+    Categoria: inc.category,
+    Codigo: inc.code || '—',
+    Produto_ou_Registro: inc.name || '—',
+    Origem: inc.source,
+    Detalhe: inc.detail,
+  }));
+  if (format === 'csv') {
+    exportRowsToCsv('relatorio_inconsistencias_agro_real', rows);
+  } else {
+    exportRowsToExcel('Inconsistencias', 'relatorio_inconsistencias_agro_real', rows);
+  }
+}
+
 /**
  * Generates a clean corporate PDF order summary or managerial report for Agro Real.
  */
 export function generateOrderPdf(order: Order, items: OrderItem[]): void {
   const docPdf = new jsPDF();
+  const hasLogo = Boolean(cachedLogoDataUrl);
+  const textX = hasLogo ? 56 : 14;
 
-  docPdf.setFontSize(14);
-  docPdf.setTextColor(20, 83, 45);
-  docPdf.text('AGRO REAL COMÉRCIO E REPRESENTAÇÃO AGROPECUÁRIA', 14, 18);
+  if (cachedLogoDataUrl) {
+    // Natural aspect ratio 1600x738 (~2.168:1) -> 38mm x 17.5mm
+    docPdf.addImage(cachedLogoDataUrl, 'PNG', 14, 11, 38, 17.5);
+  }
 
-  docPdf.setFontSize(9);
+  docPdf.setFontSize(12);
+  docPdf.setTextColor(16, 62, 112); // Agro Real Navy #103E70
+  docPdf.text('AGRO REAL COMÉRCIO E REPRESENTAÇÃO AGROPECUÁRIA', textX, 17);
+
+  docPdf.setFontSize(8.5);
   docPdf.setTextColor(71, 85, 105);
-  docPdf.text('Revendedor Autorizado DELAVAL · Representante Comercial CRV LAGOA', 14, 24);
-  docPdf.text('Rodovia BR-040, KM 794, Juiz de Fora — MG · Tel: (32) 99955-8451', 14, 29);
+  docPdf.text('Revendedor Autorizado DELAVAL · Representante Comercial CRV LAGOA', textX, 22.5);
+  docPdf.text('Rodovia BR-040, KM 794, Juiz de Fora — MG · Tel: (32) 99955-8451', textX, 27.5);
 
-  docPdf.setDrawColor(203, 213, 225);
+  docPdf.setDrawColor(146, 20, 26); // Agro Real Crimson #92141A accent hairline
+  docPdf.setLineWidth(0.7);
   docPdf.line(14, 33, 196, 33);
+  docPdf.setLineWidth(0.2);
 
   docPdf.setFontSize(11);
-  docPdf.setTextColor(15, 23, 42);
+  docPdf.setTextColor(16, 62, 112);
   docPdf.text(`ESPELHO DE PEDIDO: ${order.orderNumber}`, 14, 41);
 
   docPdf.setFontSize(9);
+  docPdf.setTextColor(15, 23, 42);
   docPdf.text(`Status: ${ORDER_STATUS_LABELS[order.status]}`, 14, 48);
   docPdf.text(`Fluxo Operacional: ${BILLING_ROUTE_LABELS[order.billingRoute]}`, 105, 48);
   docPdf.text(`Cliente: ${order.clientName} (${order.clientDocument || 'Isento'})`, 14, 54);
@@ -259,19 +324,22 @@ export function generateOrderPdf(order: Order, items: OrderItem[]): void {
       formatCurrency(i.discountCents),
       formatCurrency(i.lineTotalCents),
     ]),
-    headStyles: { fillColor: [20, 83, 45] },
+    headStyles: { fillColor: [16, 62, 112] },
     styles: { fontSize: 8 },
   });
 
-  const finalY = (docPdf as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120;
+  const finalY =
+    (docPdf as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120;
   docPdf.setFontSize(10);
   docPdf.text(`Subtotal: ${formatCurrency(order.subtotalCents)}`, 135, finalY + 10);
   docPdf.text(`Descontos: ${formatCurrency(order.discountCents)}`, 135, finalY + 16);
   docPdf.setFontSize(11);
+  docPdf.setTextColor(16, 62, 112);
   docPdf.text(`TOTAL LÍQUIDO: ${formatCurrency(order.totalCents)}`, 135, finalY + 23);
 
   if (order.fiscalDocNumber || order.externalPartnerRef) {
     docPdf.setFontSize(9);
+    docPdf.setTextColor(71, 85, 105);
     docPdf.text(
       `Registro Faturamento — NF: ${order.fiscalDocNumber || '—'} · Protocolo Parceiro: ${order.externalPartnerRef || '—'}`,
       14,
@@ -290,27 +358,39 @@ export function generateManagerialReportPdf(params: {
   summaryFooter?: string;
 }): void {
   const docPdf = new jsPDF();
-  docPdf.setFontSize(13);
-  docPdf.setTextColor(20, 83, 45);
-  docPdf.text('AGRO REAL GESTÃO — RELATÓRIO GERENCIAL', 14, 18);
+  const hasLogo = Boolean(cachedLogoDataUrl);
+  const textX = hasLogo ? 54 : 14;
 
-  docPdf.setFontSize(10);
+  if (cachedLogoDataUrl) {
+    docPdf.addImage(cachedLogoDataUrl, 'PNG', 14, 10, 36, 16.6);
+  }
+
+  docPdf.setFontSize(12);
+  docPdf.setTextColor(16, 62, 112);
+  docPdf.text('AGRO REAL GESTÃO — RELATÓRIO GERENCIAL', textX, 16);
+
+  docPdf.setFontSize(9.5);
   docPdf.setTextColor(15, 23, 42);
-  docPdf.text(params.title, 14, 25);
+  docPdf.text(params.title, textX, 22);
 
   docPdf.setFontSize(8.5);
   docPdf.setTextColor(71, 85, 105);
   docPdf.text(
     `Período/Filtro: ${params.periodLabel} · Gerado em ${formatDateTimeBR(new Date())}`,
-    14,
-    31
+    textX,
+    27.5
   );
 
+  docPdf.setDrawColor(146, 20, 26);
+  docPdf.setLineWidth(0.6);
+  docPdf.line(14, 32, 196, 32);
+  docPdf.setLineWidth(0.2);
+
   autoTable(docPdf, {
-    startY: 36,
+    startY: 37,
     head: [params.headers],
     body: params.rows.map((r) => r.map((cell) => String(cell))),
-    headStyles: { fillColor: [20, 83, 45] },
+    headStyles: { fillColor: [16, 62, 112] },
     styles: { fontSize: 8 },
   });
 
@@ -318,7 +398,7 @@ export function generateManagerialReportPdf(params: {
     const finalY =
       (docPdf as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 150;
     docPdf.setFontSize(9.5);
-    docPdf.setTextColor(15, 23, 42);
+    docPdf.setTextColor(16, 62, 112);
     docPdf.text(params.summaryFooter, 14, finalY + 10);
   }
 

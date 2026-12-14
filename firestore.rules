@@ -83,7 +83,7 @@ service cloud.firestore {
 
     function isValidEmailArray(arr) {
       return arr is list &&
-        arr.size() <= 25 &&
+        arr.size() <= 100 &&
         (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 3 && arr[0].size() <= 160));
     }
 
@@ -219,14 +219,15 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'internalCode', 'sku', 'name', 'description', 'category', 'brand',
-          'unit', 'barcode', 'imageUrl', 'salePriceCents', 'operationalClassification',
-          'stockInitialized', 'physicalStock', 'secondaryWarehouseStock', 'reservedStock',
+          'unit', 'barcode', 'imageUrl', 'salePriceCents',
+          'priceMatrixCents', 'priceUpdatedTableCents', 'areaTag', 'commercialChannel', 'hasPriceConflict',
+          'operationalClassification', 'stockInitialized', 'physicalStock', 'secondaryWarehouseStock', 'reservedStock',
           'availableStock', 'minStock', 'supplierId', 'supplierName', 'commercialInfo',
           'internalNotes', 'maxDiscountBps', 'active', 'isDemo', 'authorizedEmails',
           'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
-        data.internalCode is string && data.internalCode.size() >= 2 && data.internalCode.size() <= 40 &&
-        data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 60 &&
+        data.internalCode is string && data.internalCode.size() >= 1 && data.internalCode.size() <= 40 &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 60 &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
         data.description is string && data.description.size() <= 1000 &&
         data.category is string && data.category.size() >= 2 && data.category.size() <= 80 &&
@@ -235,6 +236,11 @@ service cloud.firestore {
         data.barcode is string && data.barcode.size() <= 60 &&
         data.imageUrl is string && data.imageUrl.size() <= 300 &&
         data.salePriceCents is int && data.salePriceCents >= 0 &&
+        (!('priceMatrixCents' in data) || (data.priceMatrixCents is int && data.priceMatrixCents >= 0)) &&
+        (!('priceUpdatedTableCents' in data) || (data.priceUpdatedTableCents is int && data.priceUpdatedTableCents >= 0)) &&
+        (!('areaTag' in data) || (data.areaTag is string && data.areaTag.size() <= 120)) &&
+        (!('commercialChannel' in data) || (data.commercialChannel is string && data.commercialChannel.size() <= 60)) &&
+        (!('hasPriceConflict' in data) || data.hasPriceConflict is bool) &&
         data.operationalClassification in ['ESTOQUE_PROPRIO', 'SOB_ENCOMENDA', 'REPRESENTACAO', 'TERCEIRO'] &&
         data.stockInitialized is bool &&
         data.physicalStock is int && data.physicalStock >= 0 &&
@@ -262,11 +268,19 @@ service cloud.firestore {
           'isDemo', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'productId', 'costPriceCents', 'lastPurchaseDoc', 'internalMarginNotes',
+          'productId', 'costPriceCents', 'transferBps', 'arrivalCostCents',
+          'markupBps', 'simplesBps', 'beforeTaxValueCents', 'pricingAuditNote',
+          'lastPurchaseDoc', 'internalMarginNotes',
           'isDemo', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
         data.costPriceCents is int && data.costPriceCents >= 0 &&
+        (!('transferBps' in data) || (data.transferBps is int && data.transferBps >= 0)) &&
+        (!('arrivalCostCents' in data) || (data.arrivalCostCents is int && data.arrivalCostCents >= 0)) &&
+        (!('markupBps' in data) || (data.markupBps is int && data.markupBps >= 0)) &&
+        (!('simplesBps' in data) || (data.simplesBps is int && data.simplesBps >= 0)) &&
+        (!('beforeTaxValueCents' in data) || (data.beforeTaxValueCents is int && data.beforeTaxValueCents >= 0)) &&
+        (!('pricingAuditNote' in data) || (data.pricingAuditNote is string && data.pricingAuditNote.size() <= 300)) &&
         data.lastPurchaseDoc is string && data.lastPurchaseDoc.size() <= 80 &&
         data.internalMarginNotes is string && data.internalMarginNotes.size() <= 300 &&
         data.isDemo is bool &&
@@ -391,7 +405,7 @@ service cloud.firestore {
           'orderId', 'orderNumber', 'productId', 'productCode', 'productSku',
           'productName', 'category', 'brand', 'unit', 'operationalClassification',
           'quantity', 'unitPriceCents', 'discountCents', 'lineTotalCents',
-          'reservedQty', 'fulfillmentStatus', 'supplierName', 'isDemo',
+          'reservedQty', 'deliveredQuantity', 'fulfillmentStatus', 'supplierName', 'isDemo',
           'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
@@ -409,6 +423,7 @@ service cloud.firestore {
         data.discountCents is int && data.discountCents >= 0 &&
         data.lineTotalCents is int && data.lineTotalCents >= 0 &&
         data.reservedQty is int && data.reservedQty >= 0 &&
+        (!('deliveredQuantity' in data) || (data.deliveredQuantity is int && data.deliveredQuantity >= 0 && data.deliveredQuantity <= data.quantity)) &&
         data.fulfillmentStatus in [
           'PENDENTE', 'RESERVADO', 'AGUARDANDO_COMPRA', 'ENCAMINHADO_REPRESENTADA',
           'ENCAMINHADO_TERCEIRO', 'FATURADO', 'ENTREGUE', 'CANCELADO'
@@ -477,7 +492,8 @@ service cloud.firestore {
         ] &&
         data.warehouseOrigin is string && data.warehouseOrigin.size() <= 60 &&
         data.warehouseDestination is string && data.warehouseDestination.size() <= 60 &&
-        data.quantity is int && data.quantity >= 1 &&
+        data.quantity is int &&
+        (data.quantity >= 1 || (data.movementType == 'ESTOQUE_INICIAL' && data.quantity == 0)) &&
         data.previousPhysical is int && data.previousPhysical >= 0 &&
         data.resultingPhysical is int && data.resultingPhysical >= 0 &&
         data.previousReserved is int && data.previousReserved >= 0 &&
@@ -511,7 +527,7 @@ service cloud.firestore {
         ]) &&
         data.module in [
           'AUTENTICACAO', 'USUARIOS', 'PRODUTOS', 'ESTOQUE',
-          'CLIENTES', 'PEDIDOS', 'FATURAMENTO', 'IMPORTACAO', 'CONFIGURACAO'
+          'CLIENTES', 'PEDIDOS', 'FATURAMENTO', 'FINANCEIRO', 'IMPORTACAO', 'CONFIGURACAO'
         ] &&
         data.action is string && data.action.size() >= 2 && data.action.size() <= 100 &&
         data.entityType is string && data.entityType.size() >= 2 && data.entityType.size() <= 60 &&
@@ -537,12 +553,19 @@ service cloud.firestore {
           'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'companyName', 'tradeRepresentationNotes', 'phone', 'address',
+          'companyName', 'legalName', 'cnpj', 'stateRegistration', 'email', 'cep',
+          'tradeRepresentationNotes', 'phone', 'address',
           'allowNegativeStock', 'enableMultiWarehouse', 'requireFiscalDocForBilling',
-          'defaultMaxSellerDiscountBps', 'defaultPaymentTerms', 'updatedByName',
-          'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
+          'defaultMaxSellerDiscountBps', 'defaultPaymentTerms',
+          'annualSalesGoalCents', 'monthlySalesGoalCents', 'quarterlySalesGoalCents',
+          'updatedByName', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 160 &&
+        (!('legalName' in data) || (data.legalName is string && data.legalName.size() <= 160)) &&
+        (!('cnpj' in data) || (data.cnpj is string && data.cnpj.size() <= 24)) &&
+        (!('stateRegistration' in data) || (data.stateRegistration is string && data.stateRegistration.size() <= 32)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('cep' in data) || (data.cep is string && data.cep.size() <= 16)) &&
         data.tradeRepresentationNotes is string && data.tradeRepresentationNotes.size() <= 500 &&
         data.phone is string && data.phone.size() <= 32 &&
         data.address is string && data.address.size() <= 240 &&
@@ -551,7 +574,125 @@ service cloud.firestore {
         data.requireFiscalDocForBilling is bool &&
         data.defaultMaxSellerDiscountBps is int && data.defaultMaxSellerDiscountBps >= 0 && data.defaultMaxSellerDiscountBps <= 5000 &&
         isValidTermsArray(data.defaultPaymentTerms) &&
+        (!('annualSalesGoalCents' in data) || (data.annualSalesGoalCents is int && data.annualSalesGoalCents >= 0)) &&
+        (!('monthlySalesGoalCents' in data) || (data.monthlySalesGoalCents is int && data.monthlySalesGoalCents >= 0)) &&
+        (!('quarterlySalesGoalCents' in data) || (data.quarterlySalesGoalCents is int && data.quarterlySalesGoalCents >= 0)) &&
         data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        isValidEmailArray(data.authorizedEmails) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFinancialEntry(data) {
+      return data.keys().hasAll([
+          'entryType', 'category', 'description', 'counterpartyName', 'paymentMethod',
+          'amountCents', 'budgetCents', 'dueDateIso', 'paidDateIso', 'status',
+          'responsibleName', 'bankAccountId', 'orderId', 'referenceDoc', 'notes',
+          'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'entryType', 'category', 'description', 'counterpartyName', 'paymentMethod',
+          'amountCents', 'budgetCents', 'dueDateIso', 'paidDateIso', 'status',
+          'responsibleName', 'bankAccountId', 'orderId', 'referenceDoc', 'notes',
+          'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.entryType in ['RECEITA_REALIZADA', 'RECEITA_PREVISTA', 'DESPESA', 'ATRASADO'] &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 80 &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 200 &&
+        data.counterpartyName is string && data.counterpartyName.size() <= 160 &&
+        data.paymentMethod in ['BOLETO', 'PIX', 'DEPOSITO', 'DINHEIRO', 'CHEQUE', 'CARTAO', 'DELAVAL', 'CRV_LAGOA'] &&
+        data.amountCents is int && data.amountCents >= 0 &&
+        data.budgetCents is int && data.budgetCents >= 0 &&
+        data.dueDateIso is string && data.dueDateIso.size() >= 8 && data.dueDateIso.size() <= 20 &&
+        data.paidDateIso is string && data.paidDateIso.size() <= 20 &&
+        data.status in ['PENDENTE', 'PAGO', 'ATRASADO', 'CANCELADO'] &&
+        data.responsibleName is string && data.responsibleName.size() <= 120 &&
+        data.bankAccountId is string && data.bankAccountId.size() <= 128 &&
+        data.orderId is string && data.orderId.size() <= 128 &&
+        data.referenceDoc is string && data.referenceDoc.size() <= 80 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.isDemo is bool &&
+        isValidEmailArray(data.authorizedEmails) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBankAccount(data) {
+      return data.keys().hasAll([
+          'name', 'bankName', 'accountNumber', 'balanceCents', 'referenceDateIso',
+          'active', 'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'bankName', 'accountNumber', 'balanceCents', 'referenceDateIso',
+          'active', 'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.bankName is string && data.bankName.size() <= 80 &&
+        data.accountNumber is string && data.accountNumber.size() <= 40 &&
+        data.balanceCents is int &&
+        data.referenceDateIso is string && data.referenceDateIso.size() >= 8 && data.referenceDateIso.size() <= 20 &&
+        data.active is bool &&
+        data.isDemo is bool &&
+        isValidEmailArray(data.authorizedEmails) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSalesTarget(data) {
+      return data.keys().hasAll([
+          'scope', 'targetKey', 'periodLabel', 'annualGoalCents', 'quarterlyGoalCents',
+          'monthlyGoalCents', 'commissionRateBps', 'technicalServiceRateBps',
+          'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'scope', 'targetKey', 'periodLabel', 'annualGoalCents', 'quarterlyGoalCents',
+          'monthlyGoalCents', 'commissionRateBps', 'technicalServiceRateBps',
+          'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.scope in ['GLOBAL', 'CATEGORIA', 'VENDEDOR', 'CANAL'] &&
+        data.targetKey is string && data.targetKey.size() >= 1 && data.targetKey.size() <= 100 &&
+        data.periodLabel is string && data.periodLabel.size() >= 2 && data.periodLabel.size() <= 60 &&
+        data.annualGoalCents is int && data.annualGoalCents >= 0 &&
+        data.quarterlyGoalCents is int && data.quarterlyGoalCents >= 0 &&
+        data.monthlyGoalCents is int && data.monthlyGoalCents >= 0 &&
+        data.commissionRateBps is int && data.commissionRateBps >= 0 && data.commissionRateBps <= 5000 &&
+        data.technicalServiceRateBps is int && data.technicalServiceRateBps >= 0 && data.technicalServiceRateBps <= 5000 &&
+        data.isDemo is bool &&
+        isValidEmailArray(data.authorizedEmails) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderDelivery(data) {
+      return data.keys().hasAll([
+          'orderId', 'orderNumber', 'orderItemId', 'productId', 'productCode',
+          'productName', 'quantityDelivered', 'deliveredAtIso', 'carrierOrReceiver',
+          'notes', 'actorUid', 'actorName', 'isDemo', 'authorizedEmails',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'orderNumber', 'orderItemId', 'productId', 'productCode',
+          'productName', 'quantityDelivered', 'deliveredAtIso', 'carrierOrReceiver',
+          'notes', 'actorUid', 'actorName', 'isDemo', 'authorizedEmails',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+        data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32 &&
+        data.orderItemId is string && data.orderItemId.size() >= 1 && data.orderItemId.size() <= 128 &&
+        data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+        data.productCode is string && data.productCode.size() >= 1 && data.productCode.size() <= 40 &&
+        data.productName is string && data.productName.size() >= 2 && data.productName.size() <= 160 &&
+        data.quantityDelivered is int && data.quantityDelivered >= 1 &&
+        data.deliveredAtIso is string && data.deliveredAtIso.size() >= 8 && data.deliveredAtIso.size() <= 20 &&
+        data.carrierOrReceiver is string && data.carrierOrReceiver.size() >= 2 && data.carrierOrReceiver.size() <= 120 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 2 && data.actorName.size() <= 120 &&
+        data.isDemo is bool &&
         isValidEmailArray(data.authorizedEmails) &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -586,6 +727,54 @@ service cloud.firestore {
         data.startedAtIso is string && data.startedAtIso.size() <= 40 &&
         data.completedAtIso is string && data.completedAtIso.size() <= 40 &&
         data.dismissedAtIso is string && data.dismissedAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStockRequest(data) {
+      return data.keys().hasAll([
+          'messageId', 'provider', 'status', 'validationStatus', 'operation',
+          'senderPhoneMasked', 'senderStaffId', 'senderName', 'senderEmail', 'senderRole',
+          'transcription', 'productQuery', 'matchedProductId', 'matchedProductCode', 'matchedProductName',
+          'quantity', 'unit', 'notes', 'ambiguitiesSummary', 'reviewNotes',
+          'reviewedByEmail', 'reviewedByName', 'linkedMovementId', 'directStockMutationAttempted',
+          'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'messageId', 'provider', 'status', 'validationStatus', 'operation',
+          'senderPhoneMasked', 'senderStaffId', 'senderName', 'senderEmail', 'senderRole',
+          'transcription', 'productQuery', 'matchedProductId', 'matchedProductCode', 'matchedProductName',
+          'quantity', 'unit', 'notes', 'ambiguitiesSummary', 'reviewNotes',
+          'reviewedByEmail', 'reviewedByName', 'linkedMovementId', 'directStockMutationAttempted',
+          'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.messageId is string && data.messageId.size() >= 1 && data.messageId.size() <= 160 &&
+        data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 60 &&
+        data.status in ['PENDENTE_APROVACAO', 'APROVADA', 'REJEITADA'] &&
+        data.validationStatus in ['READY_FOR_REVIEW', 'NEEDS_DISAMBIGUATION'] &&
+        data.operation in ['ENTRADA', 'SAIDA', 'TRANSFERENCIA', 'AJUSTE', 'NECESSIDADE_COMPRA', 'INDEFINIDA'] &&
+        data.senderPhoneMasked is string && data.senderPhoneMasked.size() >= 4 && data.senderPhoneMasked.size() <= 32 &&
+        data.senderStaffId is string && data.senderStaffId.size() >= 1 && data.senderStaffId.size() <= 128 &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
+        data.senderEmail is string && data.senderEmail.size() <= 160 &&
+        data.senderRole in ['ADMINISTRADOR', 'VENDEDOR', 'ESTOQUISTA', 'FATURAMENTO'] &&
+        data.transcription is string && data.transcription.size() >= 1 && data.transcription.size() <= 2000 &&
+        data.productQuery is string && data.productQuery.size() <= 240 &&
+        data.matchedProductId is string && data.matchedProductId.size() <= 128 &&
+        data.matchedProductCode is string && data.matchedProductCode.size() <= 60 &&
+        data.matchedProductName is string && data.matchedProductName.size() <= 160 &&
+        (data.quantity == null || ((data.quantity is int || data.quantity is float) && data.quantity > 0)) &&
+        data.unit is string && data.unit.size() <= 20 &&
+        data.notes is string && data.notes.size() <= 800 &&
+        data.ambiguitiesSummary is string && data.ambiguitiesSummary.size() <= 1000 &&
+        data.reviewNotes is string && data.reviewNotes.size() <= 500 &&
+        data.reviewedByEmail is string && data.reviewedByEmail.size() <= 160 &&
+        data.reviewedByName is string && data.reviewedByName.size() <= 120 &&
+        data.linkedMovementId is string && data.linkedMovementId.size() <= 128 &&
+        data.directStockMutationAttempted == false &&
+        data.isDemo is bool &&
+        isValidEmailArray(data.authorizedEmails) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -757,7 +946,9 @@ service cloud.firestore {
         (
           (hasDemoOrAdminPrivilege() && incoming().diff(existing()).affectedKeys().hasOnly([
             'internalCode', 'sku', 'name', 'description', 'category', 'brand',
-            'unit', 'barcode', 'imageUrl', 'salePriceCents', 'operationalClassification',
+            'unit', 'barcode', 'imageUrl', 'salePriceCents',
+            'priceMatrixCents', 'priceUpdatedTableCents', 'areaTag', 'commercialChannel', 'hasPriceConflict',
+            'operationalClassification',
             'stockInitialized', 'physicalStock', 'secondaryWarehouseStock', 'reservedStock',
             'availableStock', 'minStock', 'supplierId', 'supplierName', 'commercialInfo',
             'internalNotes', 'maxDiscountBps', 'active', 'authorizedEmails', 'updatedAt'
@@ -800,7 +991,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         hasDemoOrAdminPrivilege() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'costPriceCents', 'lastPurchaseDoc', 'internalMarginNotes', 'updatedAt'
+          'costPriceCents', 'transferBps', 'arrivalCostCents', 'markupBps',
+          'simplesBps', 'beforeTaxValueCents', 'pricingAuditNote',
+          'lastPurchaseDoc', 'internalMarginNotes', 'updatedAt'
         ]);
       allow delete: if isValidId(productId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
     }
@@ -888,7 +1081,7 @@ service cloud.firestore {
               isSeller() &&
               existing().sellerEmail == request.auth.token.email &&
               existing().status in ['RASCUNHO', 'ENVIADO', 'EM_ANALISE'] &&
-              incoming().status in ['RASCUNHO', 'ENVIADO', 'CANCELADO'] &&
+              incoming().status in ['RASCUNHO', 'ENVIADO', 'AGUARDANDO_DISPONIBILIDADE', 'CANCELADO'] &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'billingRoute', 'itemCount', 'subtotalCents', 'discountCents',
                 'discountReason', 'totalCents', 'paymentTerms', 'notes', 'returnReason',
@@ -935,7 +1128,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (hasDemoOrAdminPrivilege() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'quantity', 'discountCents', 'lineTotalCents', 'reservedQty',
+            'quantity', 'discountCents', 'lineTotalCents', 'reservedQty', 'deliveredQuantity',
             'fulfillmentStatus', 'authorizedEmails', 'updatedAt'
           ])) ||
           (
@@ -951,18 +1144,21 @@ service cloud.firestore {
                 ])) ||
               ((isBilling() || isStockist()) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
-                  'reservedQty', 'fulfillmentStatus', 'updatedAt'
+                  'reservedQty', 'deliveredQuantity', 'fulfillmentStatus', 'updatedAt'
                 ]))
             )
           )
         );
       allow delete: if isValidId(itemId) && (
         (hasDemoOrAdminPrivilege() && existing().isDemo == true) ||
-        (isVerifiedUser() &&
-          isSeller() &&
-          exists(/databases/$(database)/documents/orders/$(existing().orderId)) &&
-          get(/databases/$(database)/documents/orders/$(existing().orderId)).data.sellerEmail == request.auth.token.email &&
-          get(/databases/$(database)/documents/orders/$(existing().orderId)).data.status == 'RASCUNHO')
+        (exists(/databases/$(database)/documents/orders/$(existing().orderId)) &&
+          get(/databases/$(database)/documents/orders/$(existing().orderId)).data.status == 'RASCUNHO' &&
+          (
+            hasDemoOrAdminPrivilege() ||
+            (isVerifiedUser() &&
+              isSeller() &&
+              get(/databases/$(database)/documents/orders/$(existing().orderId)).data.sellerEmail == request.auth.token.email)
+          ))
       );
     }
 
@@ -1021,6 +1217,109 @@ service cloud.firestore {
       allow delete: if isValidId(logId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
     }
 
+    match /order_deliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId) && (
+        hasDemoOrAdminPrivilege() ||
+        (resource != null && isAuthorizedReader(existing()))
+      );
+      allow list: if isAuthorizedReader(existing()) ||
+        (isDemoWorkspaceRequest() && (existing().isDemo == true || existing().createdByUid == 'demo_admin_agroreal'));
+      allow create: if isValidId(deliveryId) &&
+        isValidOrderDelivery(incoming()) &&
+        isValidActorUid(incoming().createdByUid) &&
+        isValidActorUid(incoming().actorUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          exists(/databases/$(database)/documents/orders/$(incoming().orderId)) ||
+          existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        ) &&
+        (hasDemoOrAdminPrivilege() || isBilling() || isStockist());
+      allow update: if false;
+      allow delete: if isValidId(deliveryId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+    }
+
+    match /financial_entries/{entryId} {
+      allow get: if isValidId(entryId) && (
+        hasDemoOrAdminPrivilege() ||
+        (resource != null && isAuthorizedReader(existing()))
+      );
+      allow list: if isAuthorizedReader(existing()) ||
+        (isDemoWorkspaceRequest() && (existing().isDemo == true || existing().createdByUid == 'demo_admin_agroreal'));
+      allow create: if isValidId(entryId) &&
+        isValidFinancialEntry(incoming()) &&
+        isValidActorUid(incoming().createdByUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (hasDemoOrAdminPrivilege() || isBilling());
+      allow update: if isValidId(entryId) &&
+        isValidFinancialEntry(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (hasDemoOrAdminPrivilege() || isBilling()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'entryType', 'category', 'description', 'counterpartyName', 'paymentMethod',
+          'amountCents', 'budgetCents', 'dueDateIso', 'paidDateIso', 'status',
+          'responsibleName', 'bankAccountId', 'orderId', 'referenceDoc', 'notes',
+          'authorizedEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(entryId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+    }
+
+    match /bank_accounts/{accountId} {
+      allow get: if isValidId(accountId) && (
+        hasDemoOrAdminPrivilege() ||
+        (resource != null && isAuthorizedReader(existing()))
+      );
+      allow list: if isAuthorizedReader(existing()) ||
+        (isDemoWorkspaceRequest() && (existing().isDemo == true || existing().createdByUid == 'demo_admin_agroreal'));
+      allow create: if isValidId(accountId) &&
+        isValidBankAccount(incoming()) &&
+        isValidActorUid(incoming().createdByUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        hasDemoOrAdminPrivilege();
+      allow update: if isValidId(accountId) &&
+        isValidBankAccount(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        hasDemoOrAdminPrivilege() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'bankName', 'accountNumber', 'balanceCents', 'referenceDateIso',
+          'active', 'authorizedEmails', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /sales_targets/{targetId} {
+      allow get: if isValidId(targetId) && (
+        hasDemoOrAdminPrivilege() ||
+        (resource != null && isAuthorizedReader(existing()))
+      );
+      allow list: if isAuthorizedReader(existing()) ||
+        (isDemoWorkspaceRequest() && (existing().isDemo == true || existing().createdByUid == 'demo_admin_agroreal'));
+      allow create: if isValidId(targetId) &&
+        isValidSalesTarget(incoming()) &&
+        isValidActorUid(incoming().createdByUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        hasDemoOrAdminPrivilege();
+      allow update: if isValidId(targetId) &&
+        isValidSalesTarget(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        hasDemoOrAdminPrivilege() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'scope', 'targetKey', 'periodLabel', 'annualGoalCents', 'quarterlyGoalCents',
+          'monthlyGoalCents', 'commissionRateBps', 'technicalServiceRateBps',
+          'authorizedEmails', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && (
         hasDemoOrAdminPrivilege() ||
@@ -1040,10 +1339,12 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         hasDemoOrAdminPrivilege() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'companyName', 'tradeRepresentationNotes', 'phone', 'address',
+          'companyName', 'legalName', 'cnpj', 'stateRegistration', 'email', 'cep',
+          'tradeRepresentationNotes', 'phone', 'address',
           'allowNegativeStock', 'enableMultiWarehouse', 'requireFiscalDocForBilling',
-          'defaultMaxSellerDiscountBps', 'defaultPaymentTerms', 'updatedByName',
-          'authorizedEmails', 'updatedAt'
+          'defaultMaxSellerDiscountBps', 'defaultPaymentTerms',
+          'annualSalesGoalCents', 'monthlySalesGoalCents', 'quarterlySalesGoalCents',
+          'updatedByName', 'authorizedEmails', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -1110,6 +1411,38 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(progressId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+    }
+
+    match /stock_requests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        hasDemoOrAdminPrivilege() ||
+        (resource != null && isAuthorizedReader(existing()))
+      );
+      allow list: if isAuthorizedReader(existing()) ||
+        (isDemoWorkspaceRequest() && existing().isDemo == true);
+      allow create: if isValidId(requestId) &&
+        isValidStockRequest(incoming()) &&
+        isValidActorUid(incoming().createdByUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().status == 'PENDENTE_APROVACAO' &&
+        incoming().directStockMutationAttempted == false &&
+        hasDemoOrAdminPrivilege();
+      allow update: if isValidId(requestId) &&
+        isValidStockRequest(incoming()) &&
+        incoming().messageId == existing().messageId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().directStockMutationAttempted == false &&
+        existing().status == 'PENDENTE_APROVACAO' &&
+        incoming().status in ['APROVADA', 'REJEITADA'] &&
+        hasDemoOrAdminPrivilege() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewedByEmail', 'reviewedByName',
+          'reviewNotes', 'linkedMovementId', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

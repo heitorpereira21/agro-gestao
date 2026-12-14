@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   LayoutDashboard,
   Menu,
+  Mic,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
@@ -19,6 +20,7 @@ import {
   Truck,
   UserCheck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -31,6 +33,7 @@ import {
   UserRole,
 } from '../../domain/types';
 import { cn } from '../../lib/utils';
+import { BrandLogo } from '../ui/BrandLogo';
 import { Button, Modal } from '../ui/Primitives';
 
 interface NavItem {
@@ -85,10 +88,24 @@ const ALL_NAV_ITEMS: NavItem[] = [
     group: 'Estoque & Faturamento',
   },
   {
+    id: 'financeiro',
+    label: 'Financeiro & Boletos',
+    shortLabel: 'Financeiro',
+    icon: Wallet,
+    group: 'Estoque & Faturamento',
+  },
+  {
     id: 'estoque',
     label: 'Controle de Estoque',
     shortLabel: 'Estoque',
     icon: Boxes,
+    group: 'Estoque & Faturamento',
+  },
+  {
+    id: 'solicitacoes-whatsapp',
+    label: 'Áudios WhatsApp',
+    shortLabel: 'Áudios',
+    icon: Mic,
     group: 'Estoque & Faturamento',
   },
   {
@@ -173,26 +190,27 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
-  if (!session) return null;
+  const activeRole = session?.activeRole;
 
   const allowedNavItems = useMemo(
-    () => ALL_NAV_ITEMS.filter((item) => canAccessSection(session.activeRole, item.id)),
-    [session.activeRole]
+    () => (activeRole ? ALL_NAV_ITEMS.filter((item) => canAccessSection(activeRole, item.id)) : []),
+    [activeRole]
   );
 
   // Mobile bottom navigation tabs (4 primary destinations + Menu trigger)
   const mobilePrimaryTabs = useMemo(() => {
-    if (session.activeRole === UserRole.VENDEDOR) {
+    if (!activeRole) return [];
+    if (activeRole === UserRole.VENDEDOR) {
       return allowedNavItems.filter((i) =>
         ['dashboard', 'catalogo', 'novo-pedido', 'pedidos'].includes(i.id)
       );
     }
-    if (session.activeRole === UserRole.ESTOQUISTA) {
+    if (activeRole === UserRole.ESTOQUISTA) {
       return allowedNavItems.filter((i) =>
         ['dashboard', 'estoque', 'catalogo', 'relatorios'].includes(i.id)
       );
     }
-    if (session.activeRole === UserRole.FATURAMENTO) {
+    if (activeRole === UserRole.FATURAMENTO) {
       return allowedNavItems.filter((i) =>
         ['dashboard', 'faturamento', 'pedidos', 'relatorios'].includes(i.id)
       );
@@ -200,10 +218,11 @@ export const AppShell: React.FC<AppShellProps> = ({
     return allowedNavItems.filter((i) =>
       ['dashboard', 'novo-pedido', 'faturamento', 'estoque'].includes(i.id)
     );
-  }, [allowedNavItems, session.activeRole]);
+  }, [allowedNavItems, activeRole]);
 
   // Real operational notifications calculated from database records
   const operationalAlerts = useMemo(() => {
+    if (!activeRole) return [];
     const list: Array<{ id: string; title: string; detail: string; target: AppSection }> = [];
 
     const lowStock = products.filter(
@@ -213,7 +232,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         p.stockInitialized &&
         p.availableStock < p.minStock
     );
-    if (lowStock.length > 0 && canAccessSection(session.activeRole, 'estoque')) {
+    if (lowStock.length > 0 && canAccessSection(activeRole, 'estoque')) {
       list.push({
         id: 'low-stock',
         title: `${lowStock.length} produto(s) abaixo do estoque mínimo`,
@@ -231,7 +250,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         p.operationalClassification === OperationalClassification.ESTOQUE_PROPRIO &&
         !p.stockInitialized
     );
-    if (uninitializedOwnStock.length > 0 && canAccessSection(session.activeRole, 'estoque')) {
+    if (uninitializedOwnStock.length > 0 && canAccessSection(activeRole, 'estoque')) {
       list.push({
         id: 'uninit-stock',
         title: `${uninitializedOwnStock.length} produto(s) aguardando estoque inicial`,
@@ -244,7 +263,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       (o) =>
         o.status === OrderStatus.AGUARDANDO_FATURAMENTO || o.status === OrderStatus.ENVIADO
     );
-    if (pendingBilling.length > 0 && canAccessSection(session.activeRole, 'faturamento')) {
+    if (pendingBilling.length > 0 && canAccessSection(activeRole, 'faturamento')) {
       list.push({
         id: 'pending-billing',
         title: `${pendingBilling.length} pedido(s) na fila de conferência/faturamento`,
@@ -266,7 +285,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     }
 
     return list;
-  }, [products, visibleOrders, session.activeRole]);
+  }, [products, visibleOrders, activeRole]);
 
   const primaryAdminStaff = useMemo(
     () =>
@@ -294,6 +313,8 @@ export const AppShell: React.FC<AppShellProps> = ({
     }
     return simulatedIdentity.role;
   }, [simulatedIdentity, primaryAdminStaff, staffDirectory]);
+
+  if (!session) return null;
 
   const currentNavMeta =
     ALL_NAV_ITEMS.find((i) => i.id === activeSection) ?? ALL_NAV_ITEMS[0];
@@ -336,29 +357,37 @@ export const AppShell: React.FC<AppShellProps> = ({
   const groups = ['Operação Comercial', 'Estoque & Faturamento', 'Gestão & Governança'] as const;
 
   return (
-    <div className="min-h-screen bg-[#f8faf9] flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-[#F6F8FB] flex flex-col lg:flex-row">
       {/* Desktop Collapsible Sidebar */}
       <aside
         className={cn(
-          'hidden lg:flex flex-col shrink-0 bg-[#0d331c] text-slate-100 border-r border-[#14532d] transition-[width] duration-150',
-          sidebarCollapsed ? 'w-[72px]' : 'w-[264px]'
+          'hidden lg:flex flex-col shrink-0 bg-[#0A223D] text-slate-100 border-r border-[#163B63] transition-[width] duration-150',
+          sidebarCollapsed ? 'w-[76px]' : 'w-[268px]'
         )}
       >
-        <div className="h-16 flex items-center justify-between px-4 border-b border-white/10 shrink-0">
-          {!sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={() => onNavigate('dashboard')}
-              className="text-base font-bold tracking-tight text-white font-display whitespace-nowrap truncate cursor-pointer"
-            >
-              Agro Real Gestão
-            </button>
+        <div
+          className={cn(
+            'border-b border-white/10 shrink-0 flex items-center',
+            sidebarCollapsed ? 'flex-col gap-2 py-3 px-2' : 'h-16 justify-between px-3.5'
           )}
+        >
+          <button
+            type="button"
+            onClick={() => onNavigate('dashboard')}
+            aria-label="Ir para o Painel Geral Agro Real"
+            className="inline-flex items-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-lg"
+          >
+            {sidebarCollapsed ? (
+              <BrandLogo variant="compact" size="xs" imgClassName="max-w-[46px] h-auto" />
+            ) : (
+              <BrandLogo variant="framed" size="sm" />
+            )}
+          </button>
           <button
             type="button"
             onClick={() => setSidebarCollapsed((v) => !v)}
             aria-label={sidebarCollapsed ? 'Expandir menu lateral' : 'Recolher menu lateral'}
-            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-emerald-100/80 hover:bg-white/10 hover:text-white cursor-pointer mx-auto lg:mx-0"
+            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-sky-100/80 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
           >
             {sidebarCollapsed ? (
               <PanelLeftOpen className="w-4 h-4" />
@@ -375,7 +404,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             return (
               <div key={grp}>
                 {!sidebarCollapsed && (
-                  <p className="px-2.5 mb-1.5 text-[11px] font-medium text-emerald-200/60">
+                  <p className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-sky-200/60">
                     {grp}
                   </p>
                 )}
@@ -399,19 +428,29 @@ export const AppShell: React.FC<AppShellProps> = ({
                         title={sidebarCollapsed ? item.label : undefined}
                         onClick={() => onNavigate(item.id)}
                         className={cn(
-                          'w-full min-h-[40px] flex items-center gap-3 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap',
+                          'w-full min-h-[40px] flex items-center gap-3 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white',
                           active
-                            ? 'bg-white text-[#0d331c] font-semibold'
-                            : 'text-emerald-50/85 hover:bg-white/10 hover:text-white',
+                            ? 'bg-white text-[#0A223D] font-semibold shadow-xs'
+                            : 'text-slate-200/90 hover:bg-[#103E70]/85 hover:text-white',
                           sidebarCollapsed && 'justify-center px-0'
                         )}
                       >
-                        <Icon className="w-4 h-4 shrink-0" />
+                        <Icon
+                          className={cn(
+                            'w-4 h-4 shrink-0',
+                            active ? 'text-[#92141A]' : 'text-sky-200/80'
+                          )}
+                        />
                         {!sidebarCollapsed && (
                           <span className="truncate flex-1 text-left">{item.label}</span>
                         )}
                         {!sidebarCollapsed && item.id === 'novo-pedido' && cartCount > 0 && (
-                          <span className="font-mono text-xs font-semibold tabular-nums">
+                          <span
+                            className={cn(
+                              'font-mono text-xs font-semibold tabular-nums',
+                              active ? 'text-[#92141A]' : 'text-sky-200'
+                            )}
+                          >
                             ({cartCount})
                           </span>
                         )}
@@ -425,7 +464,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </nav>
 
         {!sidebarCollapsed && (
-          <div className="p-4 border-t border-white/10 text-[11px] text-emerald-100/70 space-y-0.5">
+          <div className="p-4 border-t border-white/10 text-[11px] text-sky-100/75 space-y-0.5 bg-[#071A30]/50">
             <p className="font-medium text-white truncate">{session.activeName}</p>
             <p className="truncate">
               {ROLE_LABELS[session.activeRole]} · BR-040 KM 794
@@ -437,24 +476,32 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 pb-20 lg:pb-0">
         {/* Top Bar Contract: Zone 1 Breadcrumb/Brand — Zone 2 Context — Zone 3 Actions */}
-        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
+        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white/95 backdrop-blur-xs border-b border-[#DCE4EE] px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label="Abrir navegação completa"
-              className="lg:hidden min-h-[44px] min-w-[44px] -ml-2 inline-flex items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
+              className="lg:hidden min-h-[44px] min-w-[44px] -ml-2 inline-flex items-center justify-center rounded-lg text-slate-700 hover:bg-[#F0F4F9] hover:text-[#103E70] cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="font-semibold text-slate-900 font-display whitespace-nowrap lg:text-slate-500 lg:font-medium">
+            <div className="flex items-center gap-2.5 text-sm min-w-0">
+              <button
+                type="button"
+                onClick={() => onNavigate('dashboard')}
+                className="lg:hidden inline-flex items-center shrink-0 cursor-pointer"
+                aria-label="Agro Real — Painel Geral"
+              >
+                <BrandLogo variant="default" size="xs" />
+              </button>
+              <span className="hidden lg:inline font-medium text-[#103E70] font-display whitespace-nowrap">
                 Agro Real
               </span>
-              <span className="text-slate-300" aria-hidden="true">
+              <span className="hidden sm:inline text-slate-300" aria-hidden="true">
                 /
               </span>
-              <span className="font-semibold text-slate-900 truncate">
+              <span className="font-semibold text-slate-900 truncate font-display">
                 {currentNavMeta.label}
               </span>
             </div>
@@ -468,9 +515,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 onClick={onRestartTour}
                 aria-label="Refazer tour guiado"
                 title="Refazer tour guiado"
-                className="hidden sm:inline-flex min-h-[38px] px-3 items-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#166534] cursor-pointer whitespace-nowrap"
+                className="hidden sm:inline-flex min-h-[38px] px-3 items-center gap-1.5 rounded-lg border border-[#DCE4EE] bg-white text-xs font-medium text-slate-700 hover:bg-[#F0F4F9] hover:text-[#103E70] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#103E70] cursor-pointer whitespace-nowrap"
               >
-                <Compass className="w-4 h-4 text-[#14532d]" />
+                <Compass className="w-4 h-4 text-[#103E70]" />
                 <span className="hidden md:inline">Refazer tour</span>
               </button>
             )}
@@ -479,11 +526,21 @@ export const AppShell: React.FC<AppShellProps> = ({
               type="button"
               onClick={() => setNotificationsOpen(true)}
               aria-label="Alertas operacionais"
-              className="relative min-h-[44px] sm:min-h-[38px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              className="relative min-h-[44px] sm:min-h-[38px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-[#DCE4EE] bg-white text-xs font-medium text-slate-700 hover:bg-[#F0F4F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#103E70] cursor-pointer whitespace-nowrap"
             >
-              <Bell className="w-4 h-4 text-slate-600" />
+              <Bell
+                className={cn(
+                  'w-4 h-4',
+                  operationalAlerts.length > 0 ? 'text-[#92141A]' : 'text-slate-600'
+                )}
+              />
               <span className="hidden sm:inline">Alertas</span>
-              <span className="font-mono tabular-nums font-semibold text-slate-900">
+              <span
+                className={cn(
+                  'font-mono tabular-nums font-semibold',
+                  operationalAlerts.length > 0 ? 'text-[#92141A]' : 'text-slate-900'
+                )}
+              >
                 ({operationalAlerts.length})
               </span>
             </button>
@@ -491,7 +548,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
-              className="min-h-[44px] sm:min-h-[38px] px-3 inline-flex items-center gap-2 rounded-lg bg-[#14532d] text-white text-xs font-medium hover:bg-[#166534] cursor-pointer whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[38px] px-3 inline-flex items-center gap-2 rounded-lg bg-[#103E70] text-white text-xs font-medium hover:bg-[#0B2D52] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#103E70] cursor-pointer whitespace-nowrap"
             >
               <span className="max-w-[120px] sm:max-w-[160px] truncate">{session.activeName}</span>
               <span aria-hidden="true" className="opacity-60">
@@ -504,14 +561,14 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Operator Selector Bar (Direct Production Mode without Login) */}
         {isRealAdmin && (
-          <div className="bg-slate-100/90 border-b border-slate-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="bg-[#F0F4F9] border-b border-[#DCE4EE] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="font-medium text-slate-700">Operador ativo:</span>
               <select
                 aria-label="Selecionar operador ativo no sistema"
                 value={activeOperatorSelectValue}
                 onChange={(e) => handleRoleSwitch(e.target.value)}
-                className="min-h-[34px] rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900 focus:border-[#14532d] focus:outline-none"
+                className="min-h-[34px] rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-slate-900 focus:border-[#103E70] focus:outline-none focus:ring-2 focus:ring-[#103E70]/20"
               >
                 <option value="REAL_ADMIN">
                   {primaryAdminStaff
@@ -537,7 +594,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <button
                   type="button"
                   onClick={() => setSimulatedIdentity(null)}
-                  className="text-xs font-semibold text-[#14532d] hover:underline cursor-pointer"
+                  className="text-xs font-semibold text-[#103E70] hover:text-[#92141A] hover:underline cursor-pointer"
                 >
                   Voltar à Administração Geral
                 </button>
@@ -556,7 +613,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </main>
 
         {/* Quiet Institutional Footer */}
-        <footer className="hidden lg:flex items-center justify-between px-8 py-4 border-t border-slate-200 text-xs text-slate-500 bg-white">
+        <footer className="hidden lg:flex items-center justify-between px-8 py-4 border-t border-[#DCE4EE] text-xs text-slate-500 bg-white">
           <span>
             Agro Real Comércio e Representação Agropecuária · BR-040, KM 794, Juiz de Fora — MG
           </span>
@@ -564,10 +621,10 @@ export const AppShell: React.FC<AppShellProps> = ({
         </footer>
       </div>
 
-      {/* Mobile Bottom Tab Bar (Thumb-Zone Ergonomics, <= 15% sticky height) */}
+      {/* Mobile Bottom Tab Bar (Thumb-Zone Ergonomics) */}
       <nav
         aria-label="Navegação móvel rápida"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center px-1"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-[#DCE4EE] grid grid-cols-5 items-center px-1"
       >
         {mobilePrimaryTabs.slice(0, 4).map((item) => {
           const Icon = item.icon;
@@ -580,10 +637,16 @@ export const AppShell: React.FC<AppShellProps> = ({
               data-tour={isMobileProductsItem ? 'mobile-nav-products' : `mobile-nav-${item.id}`}
               onClick={() => onNavigate(item.id)}
               className={cn(
-                'min-h-[48px] flex flex-col items-center justify-center rounded-lg transition-colors cursor-pointer',
-                active ? 'text-[#14532d] font-semibold' : 'text-slate-500 hover:text-slate-900'
+                'relative min-h-[48px] flex flex-col items-center justify-center rounded-lg transition-colors cursor-pointer',
+                active ? 'text-[#103E70] font-semibold' : 'text-slate-500 hover:text-slate-900'
               )}
             >
+              {active && (
+                <span
+                  className="absolute top-0.5 left-1/2 -translate-x-1/2 w-6 h-0.5 rounded-full bg-[#92141A]"
+                  aria-hidden="true"
+                />
+              )}
               <Icon className="w-5 h-5" />
               <span className="text-[10px] mt-0.5 tracking-tight whitespace-nowrap">
                 {item.shortLabel}
@@ -606,16 +669,17 @@ export const AppShell: React.FC<AppShellProps> = ({
       {mobileDrawerOpen && (
         <div className="lg:hidden fixed inset-0 z-50 flex">
           <div
-            className="fixed inset-0 bg-slate-950/50"
+            className="fixed inset-0 bg-[#0A223D]/55"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <div className="relative z-10 w-[280px] max-w-[85vw] bg-[#0d331c] text-white flex flex-col h-full shadow-2xl">
-            <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
-              <span className="font-bold font-display text-base">Agro Real Gestão</span>
+          <div className="relative z-10 w-[280px] max-w-[85vw] bg-[#0A223D] text-white flex flex-col h-full shadow-2xl border-r border-[#163B63]">
+            <div className="h-16 px-4 flex items-center justify-between border-b border-white/10">
+              <BrandLogo variant="framed" size="xs" />
               <button
                 type="button"
                 onClick={() => setMobileDrawerOpen(false)}
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-white/80"
+                aria-label="Fechar menu"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-white/80 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -633,13 +697,18 @@ export const AppShell: React.FC<AppShellProps> = ({
                       setMobileDrawerOpen(false);
                     }}
                     className={cn(
-                      'w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-left',
+                      'w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-left cursor-pointer',
                       active
-                        ? 'bg-white text-[#0d331c] font-semibold'
-                        : 'text-emerald-50/90 hover:bg-white/10'
+                        ? 'bg-white text-[#0A223D] font-semibold'
+                        : 'text-slate-200/90 hover:bg-[#103E70]'
                     )}
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
+                    <Icon
+                      className={cn(
+                        'w-4 h-4 shrink-0',
+                        active ? 'text-[#92141A]' : 'text-sky-200/80'
+                      )}
+                    />
                     <span>{item.label}</span>
                   </button>
                 );
@@ -653,7 +722,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     setMobileDrawerOpen(false);
                     onRestartTour();
                   }}
-                  className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-white/20 text-sm font-medium text-emerald-50 hover:bg-white/10 cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-white/20 text-sm font-medium text-sky-100 hover:bg-white/10 cursor-pointer"
                 >
                   <Compass className="w-4 h-4" />
                   <span>Refazer tour</span>
@@ -677,7 +746,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             Nenhuma pendência crítica de estoque ou faturamento no momento.
           </p>
         ) : (
-          <div className="divide-y divide-slate-200">
+          <div className="divide-y divide-[#DCE4EE]">
             {operationalAlerts.map((alert) => (
               <div key={alert.id} className="py-3.5 first:pt-0 last:pb-0 flex items-start justify-between gap-4">
                 <div>
@@ -719,7 +788,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           {isRealAdmin && (
-            <div className="pt-3 border-t border-slate-200 space-y-1.5">
+            <div className="pt-3 border-t border-[#DCE4EE] space-y-1.5">
               <label className="block text-xs font-medium text-slate-700">
                 Alternar operador ativo
               </label>
@@ -727,7 +796,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 aria-label="Alternar operador ativo"
                 value={activeOperatorSelectValue}
                 onChange={(e) => handleRoleSwitch(e.target.value)}
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 focus:border-[#14532d] focus:outline-none"
+                className="w-full min-h-[38px] rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-slate-900 focus:border-[#103E70] focus:outline-none focus:ring-2 focus:ring-[#103E70]/20"
               >
                 <option value="REAL_ADMIN">
                   {primaryAdminStaff
@@ -752,14 +821,14 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
           )}
 
-          <div className="pt-3 border-t border-slate-200 text-xs text-slate-600 space-y-1">
+          <div className="pt-3 border-t border-[#DCE4EE] text-xs text-slate-600 space-y-1">
             <p>Unidade: {settings.companyName}</p>
             <p>Localização: {settings.address}</p>
             <p>Alçada máxima de desconto: {(session.maxDiscountBps / 100).toFixed(1)}%</p>
           </div>
 
           {onRestartTour && (
-            <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
+            <div className="pt-3 border-t border-[#DCE4EE] flex items-center justify-between gap-3">
               <div className="text-xs text-slate-600">
                 <p className="font-medium text-slate-900">Guia interativo do sistema</p>
                 <p>Reveja as funcionalidades liberadas para o seu perfil.</p>
@@ -773,13 +842,13 @@ export const AppShell: React.FC<AppShellProps> = ({
                   onRestartTour();
                 }}
               >
-                <Compass className="w-4 h-4 text-[#14532d]" />
+                <Compass className="w-4 h-4 text-[#103E70]" />
                 Refazer tour
               </Button>
             </div>
           )}
 
-          <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-4 border-t border-[#DCE4EE] flex flex-wrap items-center justify-between gap-3">
             {session.isSimulatingRole ? (
               <Button
                 type="button"

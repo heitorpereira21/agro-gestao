@@ -59,10 +59,6 @@ export const StockControlView: React.FC = () => {
   const [movementModalOpen, setMovementModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  if (!session) return null;
-
-  const canManageStock = hasPermission(session.activeRole, 'MANAGE_STOCK');
-
   const ownStockProducts = useMemo(
     () =>
       products.filter(
@@ -131,6 +127,10 @@ export const StockControlView: React.FC = () => {
 
   const watchedMovementType = form.watch('movementType');
   const watchedProductId = form.watch('productId');
+
+  if (!session) return null;
+
+  const canManageStock = hasPermission(session.activeRole, 'MANAGE_STOCK');
   const selectedProduct = ownStockProducts.find((p) => p.id === watchedProductId);
 
   const openMovementDialog = (
@@ -138,13 +138,11 @@ export const StockControlView: React.FC = () => {
     presetType: StockMovementFormValues['movementType'] = StockMovementType.ENTRADA_RECEBIMENTO
   ) => {
     const targetProd = presetProduct ?? ownStockProducts[0];
+    const isInitialStock = targetProd && !targetProd.stockInitialized;
     form.reset({
       productId: targetProd?.id ?? '',
-      movementType:
-        targetProd && !targetProd.stockInitialized
-          ? StockMovementType.ESTOQUE_INICIAL
-          : presetType,
-      quantity: 1,
+      movementType: isInitialStock ? StockMovementType.ESTOQUE_INICIAL : presetType,
+      quantity: isInitialStock ? 0 : 1,
       adjustmentTargetPhysical: targetProd?.physicalStock ?? 0,
       warehouseOrigin:
         presetType === StockMovementType.TRANSFERENCIA_DEPOSITO
@@ -247,14 +245,14 @@ export const StockControlView: React.FC = () => {
 
       {/* Segmented View Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#E4EEF8]/80 rounded-lg border border-[#DCE4EE]">
           <button
             type="button"
             onClick={() => setActiveTab('balances')}
             className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
               activeTab === 'balances'
-                ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white text-[#103E70] shadow-xs font-semibold'
+                : 'text-slate-600 hover:text-[#103E70]'
             }`}
           >
             Posição Atual ({products.length})
@@ -264,8 +262,8 @@ export const StockControlView: React.FC = () => {
             onClick={() => setActiveTab('movements')}
             className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
               activeTab === 'movements'
-                ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white text-[#103E70] shadow-xs font-semibold'
+                : 'text-slate-600 hover:text-[#103E70]'
             }`}
           >
             Histórico de Movimentações ({stockMovements.length})
@@ -275,8 +273,8 @@ export const StockControlView: React.FC = () => {
             onClick={() => setActiveTab('alerts')}
             className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
               activeTab === 'alerts'
-                ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white text-[#103E70] shadow-xs font-semibold'
+                : 'text-slate-600 hover:text-[#103E70]'
             }`}
           >
             Alertas de Estoque Baixo ({alertProducts.length})
@@ -300,15 +298,16 @@ export const StockControlView: React.FC = () => {
 
           {filteredBalances.length === 0 ? (
             <EmptyState
+              showBrandMark
               title="Nenhum item para exibir"
               description="Cadastre produtos no catálogo para acompanhar saldos e reservas."
             />
           ) : (
-            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="rounded-xl border border-[#DCE4EE] bg-white overflow-hidden shadow-xs">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <tr className="border-b border-[#DCE4EE] bg-[#F0F4F9] text-xs font-semibold text-slate-600">
                       <th className="py-3 px-4">Código / Produto</th>
                       <th className="py-3 px-4">Classificação</th>
                       <th className="py-3 px-4 text-right">Físico Matriz</th>
@@ -321,12 +320,12 @@ export const StockControlView: React.FC = () => {
                       {canManageStock && <th className="py-3 px-4 text-right">Operação</th>}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
+                  <tbody className="divide-y divide-[#EFF4FA] text-sm">
                     {filteredBalances.map((p) => {
                       const isOwn =
                         p.operationalClassification === OperationalClassification.ESTOQUE_PROPRIO;
                       return (
-                        <tr key={p.id} className="hover:bg-slate-50/80">
+                        <tr key={p.id} className="hover:bg-[#F6F8FB]">
                           <td className="py-3 px-4">
                             <p className="font-medium text-slate-900">{p.name}</p>
                             <p className="text-xs text-slate-500">
@@ -361,10 +360,10 @@ export const StockControlView: React.FC = () => {
                               <span
                                 className={
                                   p.availableStock === 0
-                                    ? 'text-red-700'
+                                    ? 'text-[#92141A]'
                                     : p.availableStock < p.minStock
                                       ? 'text-amber-700'
-                                      : 'text-emerald-800'
+                                      : 'text-emerald-700'
                                 }
                               >
                                 {p.availableStock} {p.unit}
@@ -429,7 +428,7 @@ export const StockControlView: React.FC = () => {
       {/* TAB 2: Persistent Movement History */}
       {activeTab === 'movements' && (
         <div className="space-y-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="rounded-xl border border-[#DCE4EE] bg-white p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 shadow-xs">
             <Select
               value={movProductFilter}
               onChange={(e) => setMovProductFilter(e.target.value)}
@@ -483,11 +482,11 @@ export const StockControlView: React.FC = () => {
               description="Altere os filtros de período/tipo ou registre uma operação de estoque."
             />
           ) : (
-            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="rounded-xl border border-[#DCE4EE] bg-white overflow-hidden shadow-xs">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <tr className="border-b border-[#DCE4EE] bg-[#F0F4F9] text-xs font-semibold text-slate-600">
                       <th className="py-3 px-4">Data / Hora</th>
                       <th className="py-3 px-4">Produto</th>
                       <th className="py-3 px-4">Operação</th>
@@ -497,9 +496,9 @@ export const StockControlView: React.FC = () => {
                       <th className="py-3 px-4">Ref / Responsável / Justificativa</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
+                  <tbody className="divide-y divide-[#EFF4FA] text-sm">
                     {filteredMovements.map((m) => (
-                      <tr key={m.id} className="hover:bg-slate-50/80">
+                      <tr key={m.id} className="hover:bg-[#F6F8FB]">
                         <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
                           {formatDateTimeBR(m.createdAt)}
                         </td>
@@ -516,7 +515,7 @@ export const StockControlView: React.FC = () => {
                         <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                           {m.previousPhysical} → {m.resultingPhysical}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-[#14532d] tabular-nums whitespace-nowrap">
+                        <td className="py-3 px-4 text-right font-mono font-bold text-[#103E70] tabular-nums whitespace-nowrap">
                           {m.resultingAvailable} {m.unit}
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
@@ -552,7 +551,7 @@ export const StockControlView: React.FC = () => {
               {alertProducts.map((p) => (
                 <div
                   key={p.id}
-                  className="rounded-xl border border-slate-200 bg-white p-5 flex items-start justify-between gap-4"
+                  className="rounded-xl border border-[#DCE4EE] border-l-4 border-l-[#92141A] bg-white p-5 flex items-start justify-between gap-4 shadow-xs"
                 >
                   <div>
                     <p className="text-xs font-mono text-slate-500">
@@ -561,8 +560,8 @@ export const StockControlView: React.FC = () => {
                     <h3 className="text-sm font-semibold text-slate-900 mt-1">{p.name}</h3>
                     <p className="text-xs text-slate-600 mt-2">
                       Físico: <strong className="font-mono">{p.physicalStock}</strong> · Reservado:{' '}
-                      <strong className="font-mono">{p.reservedStock}</strong> ·Disponível:{' '}
-                      <strong className="font-mono text-red-700">{p.availableStock}</strong> (Mínimo:{' '}
+                      <strong className="font-mono">{p.reservedStock}</strong> · Disponível:{' '}
+                      <strong className="font-mono text-[#92141A]">{p.availableStock}</strong> (Mínimo:{' '}
                       <strong className="font-mono">{p.minStock}</strong> {p.unit})
                     </p>
                   </div>
@@ -614,7 +613,7 @@ export const StockControlView: React.FC = () => {
           </div>
 
           {selectedProduct && (
-            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-700 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <div className="rounded-lg bg-[#EFF4FA] border border-[#C8DAEE] px-3.5 py-2.5 text-xs text-slate-700 flex flex-wrap items-center gap-x-4 gap-y-1">
               <span>
                 Físico Matriz: <strong className="font-mono">{selectedProduct.physicalStock}</strong>
               </span>
@@ -623,7 +622,7 @@ export const StockControlView: React.FC = () => {
               </span>
               <span>
                 Disponível:{' '}
-                <strong className="font-mono text-[#14532d]">
+                <strong className="font-mono text-[#103E70]">
                   {selectedProduct.availableStock} {selectedProduct.unit}
                 </strong>
               </span>
@@ -672,7 +671,11 @@ export const StockControlView: React.FC = () => {
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Quantidade ({selectedProduct?.unit ?? 'UN'}) *
                 </label>
-                <Input type="number" min={1} {...form.register('quantity')} />
+                <Input
+                  type="number"
+                  min={watchedMovementType === StockMovementType.ESTOQUE_INICIAL ? 0 : 1}
+                  {...form.register('quantity')}
+                />
               </div>
             )}
           </div>

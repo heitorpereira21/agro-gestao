@@ -1,0 +1,455 @@
+import crypto from 'node:crypto';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { StockStateSnapshot } from '../../src/domain/businessRules';
+import {
+  AuditModule,
+  OperationalClassification,
+  StockMovementType,
+  UserRole,
+} from '../../src/domain/types';
+
+export interface LiveFirestoreProduct {
+  id: string;
+  internalCode: string;
+  name: string;
+  category: string;
+  unit: string;
+  operationalClassification: OperationalClassification;
+  stockInitialized: boolean;
+  physicalStock: number;
+  secondaryWarehouseStock: number;
+  reservedStock: number;
+  availableStock: number;
+  active: boolean;
+  isDemo: boolean;
+  authorizedEmails: string[];
+  updateTime?: string;
+}
+
+export interface CommitStockApprovalInput {
+  idToken: string;
+  requestId: string;
+  messageId: string;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  actorRole: UserRole;
+  product: LiveFirestoreProduct;
+  movementType: StockMovementType;
+  nextStock: StockStateSnapshot;
+  deltaQuantity: number;
+  warehouseOrigin: string;
+  warehouseDestination: string;
+  referenceDoc: string;
+  justification: string;
+  auditSummary: string;
+  auditChangeDetails: string;
+}
+
+export interface CommitDecisionAuditInput {
+  idToken: string;
+  requestId: string;
+  action: string;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  actorRole: UserRole;
+  entityType: string;
+  entityId: string;
+  summary: string;
+  changeDetails: string;
+}
+
+export interface StockExecutionGateway {
+  getProduct(params: {
+    productId: string;
+    idToken: string;
+  }): Promise<LiveFirestoreProduct | null>;
+  commitStockApproval(
+    input: CommitStockApprovalInput
+  ): Promise<{ movementId: string; auditId: string }>;
+  commitDecisionAuditOnly(
+    input: CommitDecisionAuditInput
+  ): Promise<{ auditId: string }>;
+}
+
+export class StockExecutionError extends Error {
+  public readonly statusCode: number;
+  constructor(message: string, statusCode = 502) {
+    super(message);
+    this.name = 'StockExecutionError';
+    this.statusCode = statusCode;
+  }
+}
+
+type FirestoreValue =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { booleanValue: boolean }
+  | { arrayValue: { values?: FirestoreValue[] } };
+
+function toFirestoreValue(v: string | number | boolean): FirestoreValue {
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') return { integerValue: String(Math.trunc(v)) };
+  return { stringValue: v };
+}
+
+function readStringField(
+  fields: Record<string, Record<string, unknown>>,
+  key: string,
+  fallback = ''
+): string {
+  const val = fields[key]?.stringValue;
+  return typeof val === 'string' ? val : fallback;
+}
+
+function readIntField(
+  fields: Record<string, Record<string, unknown>>,
+  key: string,
+  fallback = 0
+): number {
+  const raw = fields[key]?.integerValue ?? fields[key]?.doubleValue;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.trunc(raw);
+  if (typeof raw === 'string') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) return Math.trunc(parsed);
+  }
+  return fallback;
+}
+
+function readBoolField(
+  fields: Record<string, Record<string, unknown>>,
+  key: string,
+  fallback = false
+): boolean {
+  const val = fields[key]?.booleanValue;
+  return typeof val === 'boolean' ? val : fallback;
+}
+
+function readStringArrayField(
+  fields: Record<string, Record<string, unknown>>,
+  key: string
+): string[] {
+  const arr = fields[key]?.arrayValue as { values?: Array<{ stringValue?: unknown }> } | undefined;
+  if (!arr?.values || !Array.isArray(arr.values)) return [];
+  return arr.values
+    .map((item) => (typeof item?.stringValue === 'string' ? item.stringValue : ''))
+    .filter(Boolean);
+}
+
+function sanitizeText(raw: string, maxLen: number): string {
+  return raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxLen);
+}
+
+function generateDocId(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+}
+
+/**
+ * Executes atomic multi-document Firestore commits over the Firestore REST v1 API
+ * using the authenticated Administrator's verified Firebase ID token.
+ * No `firebase-admin` Firestore IAM is used; every write is governed by `firestore.rules`.
+ */
+export class FirestoreRestStockGateway implements StockExecutionGateway {
+  private readonly projectId: string;
+  private readonly databaseId: string;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options?: {
+    projectId?: string;
+    databaseId?: string;
+    fetchImpl?: typeof fetch;
+  }) {
+    this.projectId = options?.projectId ?? firebaseConfig.projectId;
+    this.databaseId = options?.databaseId ?? firebaseConfig.firestoreDatabaseId;
+    this.fetchImpl = options?.fetchImpl ?? fetch;
+  }
+
+  private get docRootPath(): string {
+    return `projects/${this.projectId}/databases/${this.databaseId}/documents`;
+  }
+
+  private get baseUrl(): string {
+    return `https://firestore.googleapis.com/v1/${this.docRootPath}`;
+  }
+
+  public async getProduct(params: {
+    productId: string;
+    idToken: string;
+  }): Promise<LiveFirestoreProduct | null> {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(params.productId)) {
+      throw new StockExecutionError('Identificador de produto inválido.', 400);
+    }
+
+    const res = await this.fetchImpl(
+      `${this.baseUrl}/products/${encodeURIComponent(params.productId)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${params.idToken}`,
+        },
+        signal: AbortSignal.timeout(12000),
+      }
+    );
+
+    if (res.status === 404) {
+      return null;
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new StockExecutionError(
+        'Sessão administrativa sem permissão para ler o catálogo no Firestore.',
+        res.status
+      );
+    }
+    if (!res.ok) {
+      throw new StockExecutionError(
+        `Falha ao consultar produto no Firestore (HTTP ${res.status}).`,
+        502
+      );
+    }
+
+    const body = (await res.json()) as {
+      updateTime?: string;
+      fields?: Record<string, Record<string, unknown>>;
+    };
+    const fields = body.fields ?? {};
+    const classification = readStringField(
+      fields,
+      'operationalClassification',
+      OperationalClassification.ESTOQUE_PROPRIO
+    ) as OperationalClassification;
+
+    return {
+      id: params.productId,
+      internalCode: readStringField(fields, 'internalCode'),
+      name: readStringField(fields, 'name'),
+      category: readStringField(fields, 'category'),
+      unit: readStringField(fields, 'unit', 'UN'),
+      operationalClassification: classification,
+      stockInitialized: readBoolField(fields, 'stockInitialized', false),
+      physicalStock: readIntField(fields, 'physicalStock', 0),
+      secondaryWarehouseStock: readIntField(fields, 'secondaryWarehouseStock', 0),
+      reservedStock: readIntField(fields, 'reservedStock', 0),
+      availableStock: readIntField(fields, 'availableStock', 0),
+      active: readBoolField(fields, 'active', true),
+      isDemo: readBoolField(fields, 'isDemo', false),
+      authorizedEmails: readStringArrayField(fields, 'authorizedEmails'),
+      updateTime: typeof body.updateTime === 'string' ? body.updateTime : undefined,
+    };
+  }
+
+  public async commitStockApproval(
+    input: CommitStockApprovalInput
+  ): Promise<{ movementId: string; auditId: string }> {
+    const movementId = generateDocId('mov');
+    const auditId = generateDocId('aud');
+
+    const safeAuthorizedEmails = Array.from(
+      new Set([
+        'hpff999@gmail.com',
+        input.actorEmail.toLowerCase(),
+        ...input.product.authorizedEmails.map((e) => e.toLowerCase()),
+      ])
+    )
+      .filter((e) => e.length >= 3 && e.length <= 160)
+      .slice(0, 100);
+
+    const productWrite: Record<string, unknown> = {
+      update: {
+        name: `${this.docRootPath}/products/${input.product.id}`,
+        fields: {
+          stockInitialized: toFirestoreValue(input.nextStock.stockInitialized),
+          physicalStock: toFirestoreValue(input.nextStock.physicalStock),
+          secondaryWarehouseStock: toFirestoreValue(input.nextStock.secondaryWarehouseStock),
+          reservedStock: toFirestoreValue(input.nextStock.reservedStock),
+          availableStock: toFirestoreValue(input.nextStock.availableStock),
+        },
+      },
+      updateMask: {
+        fieldPaths: [
+          'stockInitialized',
+          'physicalStock',
+          'secondaryWarehouseStock',
+          'reservedStock',
+          'availableStock',
+        ],
+      },
+      updateTransforms: [
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    };
+
+    if (input.product.updateTime) {
+      productWrite.currentDocument = { updateTime: input.product.updateTime };
+    }
+
+    const movementWrite = {
+      update: {
+        name: `${this.docRootPath}/stock_movements/${movementId}`,
+        fields: {
+          productId: toFirestoreValue(input.product.id),
+          productCode: toFirestoreValue(sanitizeText(input.product.internalCode, 40)),
+          productName: toFirestoreValue(sanitizeText(input.product.name, 160)),
+          category: toFirestoreValue(sanitizeText(input.product.category, 80)),
+          unit: toFirestoreValue(sanitizeText(input.product.unit, 20)),
+          movementType: toFirestoreValue(input.movementType),
+          warehouseOrigin: toFirestoreValue(sanitizeText(input.warehouseOrigin, 60)),
+          warehouseDestination: toFirestoreValue(sanitizeText(input.warehouseDestination, 60)),
+          quantity: toFirestoreValue(input.deltaQuantity),
+          previousPhysical: toFirestoreValue(input.product.physicalStock),
+          resultingPhysical: toFirestoreValue(input.nextStock.physicalStock),
+          previousReserved: toFirestoreValue(input.product.reservedStock),
+          resultingReserved: toFirestoreValue(input.nextStock.reservedStock),
+          previousAvailable: toFirestoreValue(input.product.availableStock),
+          resultingAvailable: toFirestoreValue(input.nextStock.availableStock),
+          orderId: toFirestoreValue(''),
+          orderNumber: toFirestoreValue(''),
+          referenceDoc: toFirestoreValue(sanitizeText(input.referenceDoc || `WA-${input.requestId.slice(0, 20)}`, 80)),
+          justification: toFirestoreValue(sanitizeText(input.justification, 500)),
+          actorUid: toFirestoreValue(input.actorUid),
+          actorName: toFirestoreValue(sanitizeText(input.actorName, 120)),
+          actorRole: toFirestoreValue(input.actorRole),
+          isDemo: toFirestoreValue(input.product.isDemo),
+          authorizedEmails: {
+            arrayValue: {
+              values: safeAuthorizedEmails.map((email) => toFirestoreValue(email)),
+            },
+          },
+          createdByUid: toFirestoreValue(input.actorUid),
+        },
+      },
+      currentDocument: { exists: false },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    };
+
+    const auditWrite = {
+      update: {
+        name: `${this.docRootPath}/audit_logs/${auditId}`,
+        fields: {
+          module: toFirestoreValue(AuditModule.ESTOQUE),
+          action: toFirestoreValue('WHATSAPP_SOLICITACAO_APROVADA'),
+          entityType: toFirestoreValue('StockRequest'),
+          entityId: toFirestoreValue(sanitizeText(input.requestId, 128)),
+          summary: toFirestoreValue(sanitizeText(input.auditSummary, 500)),
+          changeDetails: toFirestoreValue(sanitizeText(input.auditChangeDetails, 1000)),
+          actorUid: toFirestoreValue(input.actorUid),
+          actorName: toFirestoreValue(sanitizeText(input.actorName, 120)),
+          actorEmail: toFirestoreValue(sanitizeText(input.actorEmail, 160)),
+          actorRole: toFirestoreValue(input.actorRole),
+          isDemo: toFirestoreValue(input.product.isDemo),
+          authorizedEmails: {
+            arrayValue: {
+              values: [toFirestoreValue('hpff999@gmail.com'), toFirestoreValue(input.actorEmail.toLowerCase())].slice(0, 2),
+            },
+          },
+          createdByUid: toFirestoreValue(input.actorUid),
+        },
+      },
+      currentDocument: { exists: false },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    };
+
+    const commitRes = await this.fetchImpl(`${this.baseUrl}:commit`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${input.idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        writes: [productWrite, movementWrite, auditWrite],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (commitRes.status === 409 || commitRes.status === 412) {
+      throw new StockExecutionError(
+        'Conflito de concorrência: o saldo do produto foi alterado durante a revisão. Reabra e tente novamente.',
+        409
+      );
+    }
+    if (commitRes.status === 401 || commitRes.status === 403) {
+      throw new StockExecutionError(
+        'Permissão negada pelo Firestore ao gravar movimentação de estoque.',
+        commitRes.status
+      );
+    }
+    if (!commitRes.ok) {
+      throw new StockExecutionError(
+        `Falha atômica ao gravar movimentação no Firestore (HTTP ${commitRes.status}). Nenhuma alteração foi aplicada.`,
+        502
+      );
+    }
+
+    return { movementId, auditId };
+  }
+
+  public async commitDecisionAuditOnly(
+    input: CommitDecisionAuditInput
+  ): Promise<{ auditId: string }> {
+    const auditId = generateDocId('aud');
+    const safeEmails = Array.from(
+      new Set(['hpff999@gmail.com', input.actorEmail.toLowerCase()])
+    ).filter((e) => e.length >= 3);
+
+    const auditWrite = {
+      update: {
+        name: `${this.docRootPath}/audit_logs/${auditId}`,
+        fields: {
+          module: toFirestoreValue(AuditModule.ESTOQUE),
+          action: toFirestoreValue(sanitizeText(input.action, 100)),
+          entityType: toFirestoreValue(sanitizeText(input.entityType, 60)),
+          entityId: toFirestoreValue(sanitizeText(input.entityId, 128)),
+          summary: toFirestoreValue(sanitizeText(input.summary, 500)),
+          changeDetails: toFirestoreValue(sanitizeText(input.changeDetails, 1000)),
+          actorUid: toFirestoreValue(input.actorUid),
+          actorName: toFirestoreValue(sanitizeText(input.actorName, 120)),
+          actorEmail: toFirestoreValue(sanitizeText(input.actorEmail, 160)),
+          actorRole: toFirestoreValue(input.actorRole),
+          isDemo: toFirestoreValue(false),
+          authorizedEmails: {
+            arrayValue: {
+              values: safeEmails.map((email) => toFirestoreValue(email)),
+            },
+          },
+          createdByUid: toFirestoreValue(input.actorUid),
+        },
+      },
+      currentDocument: { exists: false },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    };
+
+    const commitRes = await this.fetchImpl(`${this.baseUrl}:commit`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${input.idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ writes: [auditWrite] }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (commitRes.status === 401 || commitRes.status === 403) {
+      throw new StockExecutionError(
+        'Permissão negada pelo Firestore ao registrar auditoria da decisão.',
+        commitRes.status
+      );
+    }
+    if (!commitRes.ok) {
+      throw new StockExecutionError(
+        `Falha ao gravar auditoria no Firestore (HTTP ${commitRes.status}).`,
+        502
+      );
+    }
+
+    return { auditId };
+  }
+}

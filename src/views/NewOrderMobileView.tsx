@@ -27,10 +27,19 @@ import {
   AppSection,
   BILLING_ROUTE_LABELS,
   OperationalClassification,
+  Order,
   Product,
 } from '../domain/types';
-import { formatCurrency, parseCurrencyToCents } from '../lib/utils';
-import { createOrderTransaction, saveClientRecord } from '../services/firestoreService';
+import {
+  centsToDecimalInput,
+  formatCurrency,
+  parseCurrencyToCents,
+} from '../lib/utils';
+import {
+  createOrderTransaction,
+  saveClientRecord,
+  updateDraftOrderTransaction,
+} from '../services/firestoreService';
 
 export interface OrderCartLine {
   productId: string;
@@ -44,6 +53,8 @@ interface NewOrderMobileViewProps {
   cart: OrderCartLine[];
   onUpdateCart: React.Dispatch<React.SetStateAction<OrderCartLine[]>>;
   onOrderCreated: (targetSection: AppSection) => void;
+  editingOrder?: Order | null;
+  onCancelEditDraft?: () => void;
 }
 
 export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
@@ -52,11 +63,14 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
   cart,
   onUpdateCart,
   onOrderCreated,
+  editingOrder = null,
+  onCancelEditDraft,
 }) => {
   const {
     session,
     products,
     visibleClients,
+    orderItems,
     staffDirectory,
     settings,
   } = useApp();
@@ -82,20 +96,36 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
   const [qcState, setQcState] = useState('MG');
   const [qcSaving, setQcSaving] = useState(false);
 
-  if (!session) return null;
-
   const activeClients = useMemo(
     () => visibleClients.filter((c) => c.active),
     [visibleClients]
   );
 
-  const selectedClient = useMemo(
-    () => activeClients.find((c) => c.id === selectedClientId) ?? null,
-    [activeClients, selectedClientId]
-  );
+  const selectedClient = useMemo(() => {
+    if (editingOrder) {
+      return (
+        visibleClients.find((c) => c.id === editingOrder.clientId) ??
+        activeClients.find((c) => c.id === selectedClientId) ??
+        null
+      );
+    }
+    return activeClients.find((c) => c.id === selectedClientId) ?? null;
+  }, [editingOrder, visibleClients, activeClients, selectedClientId]);
+
+  useEffect(() => {
+    if (!editingOrder) return;
+    const draftItems = orderItems.filter((it) => it.orderId === editingOrder.id);
+    const itemsDiscountSum = draftItems.reduce((acc, it) => acc + it.discountCents, 0);
+    const headerDiscountCents = Math.max(0, editingOrder.discountCents - itemsDiscountSum);
+    setPaymentTerms(editingOrder.paymentTerms);
+    setHeaderDiscountInput(centsToDecimalInput(headerDiscountCents));
+    setDiscountReason(editingOrder.discountReason ?? '');
+    setNotes(editingOrder.notes ?? '');
+  }, [editingOrder?.id]);
 
   // Sync allowed payment terms whenever selected client changes
   useEffect(() => {
+    if (editingOrder && paymentTerms) return;
     const terms =
       selectedClient && selectedClient.allowedPaymentTerms.length > 0
         ? selectedClient.allowedPaymentTerms
@@ -103,7 +133,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
     if (terms.length > 0 && !terms.includes(paymentTerms)) {
       setPaymentTerms(terms[0]);
     }
-  }, [selectedClient, settings.defaultPaymentTerms, paymentTerms]);
+  }, [editingOrder, selectedClient, settings.defaultPaymentTerms, paymentTerms]);
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
@@ -155,10 +185,15 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
 
   // Real-time business rule evaluation
   const evaluationState = useMemo(() => {
-    if (cartProductsResolved.length === 0) {
+    if (!session || cartProductsResolved.length === 0) {
       return { summary: null, error: null as string | null };
     }
     try {
+      const effectiveMaxDiscountBps =
+        typeof session.maxDiscountBps === 'number' && Number.isFinite(session.maxDiscountBps)
+          ? session.maxDiscountBps
+          : settings.defaultMaxSellerDiscountBps;
+
       const summary = evaluateOrderDraft({
         items: cartProductsResolved.map((l) => ({
           product: l.product,
@@ -167,7 +202,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
         })),
         headerDiscountCents: parseCurrencyToCents(headerDiscountInput),
         actorRole: session.activeRole,
-        actorMaxDiscountBps: session.maxDiscountBps || settings.defaultMaxSellerDiscountBps,
+        actorMaxDiscountBps: effectiveMaxDiscountBps,
         submitAsDraft: false,
         allowNegativeStock: settings.allowNegativeStock,
       });
@@ -179,6 +214,8 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
       };
     }
   }, [cartProductsResolved, headerDiscountInput, session, settings]);
+
+  if (!session) return null;
 
   const addOrIncrementProduct = (prod: Product) => {
     onUpdateCart((prev) => {
@@ -279,36 +316,62 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
 
     setSubmitting(true);
     try {
-      const result = await createOrderTransaction({
-        session,
-        rawInput: {
-          clientId: selectedClient.id,
-          paymentTerms: paymentTerms || 'À Vista PIX/Transferência',
-          discountCents: parseCurrencyToCents(headerDiscountInput),
-          discountReason,
-          notes,
-          submitAsDraft: asDraft,
-          items: cartProductsResolved.map((l) => ({
-            productId: l.product.id,
-            quantity: l.quantity,
-            discountCents: l.discountCents,
-          })),
-        },
-        staffDirectory,
-        settings,
-      });
+      const rawInput = {
+        clientId: selectedClient.id,
+        paymentTerms: paymentTerms || 'À Vista PIX/Transferência',
+        discountCents: parseCurrencyToCents(headerDiscountInput),
+        discountReason,
+        notes,
+        submitAsDraft: asDraft,
+        items: cartProductsResolved.map((l) => ({
+          productId: l.product.id,
+          quantity: l.quantity,
+          discountCents: l.discountCents,
+        })),
+      };
 
-      onUpdateCart([]);
-      setHeaderDiscountInput('0,00');
-      setDiscountReason('');
-      setNotes('');
+      if (editingOrder) {
+        const result = await updateDraftOrderTransaction({
+          session,
+          orderId: editingOrder.id,
+          rawInput,
+          existingOrderItems: orderItems,
+          staffDirectory,
+          settings,
+        });
 
-      toast.success(
-        asDraft
-          ? `Rascunho ${result.orderNumber} salvo com sucesso.`
-          : `Pedido ${result.orderNumber} enviado! Estoque próprio reservado com segurança.`
-      );
-      onOrderCreated('pedidos');
+        onUpdateCart([]);
+        setHeaderDiscountInput('0,00');
+        setDiscountReason('');
+        setNotes('');
+        onCancelEditDraft?.();
+
+        toast.success(
+          asDraft
+            ? `Rascunho ${result.orderNumber} atualizado com sucesso.`
+            : `Pedido ${result.orderNumber} corrigido e reenviado!`
+        );
+        onOrderCreated('pedidos');
+      } else {
+        const result = await createOrderTransaction({
+          session,
+          rawInput,
+          staffDirectory,
+          settings,
+        });
+
+        onUpdateCart([]);
+        setHeaderDiscountInput('0,00');
+        setDiscountReason('');
+        setNotes('');
+
+        toast.success(
+          asDraft
+            ? `Rascunho ${result.orderNumber} salvo com sucesso.`
+            : `Pedido ${result.orderNumber} enviado! Estoque próprio reservado com segurança.`
+        );
+        onOrderCreated('pedidos');
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Não foi possível registrar o pedido.');
     } finally {
@@ -319,51 +382,93 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
   if (!hasPermission(session.activeRole, 'CREATE_ORDER')) {
     return (
       <EmptyState
+        showBrandMark
         title="Perfil sem permissão para emissão de pedidos"
         description="Apenas Vendedores e Administradores podem registrar novos pedidos comerciais."
       />
     );
   }
 
-  const allowedTerms =
+  const baseAllowedTerms =
     selectedClient && selectedClient.allowedPaymentTerms.length > 0
       ? selectedClient.allowedPaymentTerms
       : settings.defaultPaymentTerms;
+  const allowedTerms =
+    editingOrder?.paymentTerms && !baseAllowedTerms.includes(editingOrder.paymentTerms)
+      ? [editingOrder.paymentTerms, ...baseAllowedTerms]
+      : baseAllowedTerms;
 
   return (
     <div data-tour="new-order" className="space-y-6">
-      <div>
-        <p className="text-xs font-medium text-slate-500">
-          Emissão Rápida Otimizada para Campo · Vendedor: {session.activeName} (Alçada desc.{' '}
-          {(session.maxDiscountBps / 100).toFixed(1)}%)
-        </p>
-        <h1 className="text-2xl font-bold text-slate-900 font-display mt-1">
-          Novo Pedido Comercial
-        </h1>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <p className="text-xs font-medium text-slate-500">
+            Emissão Rápida Otimizada para Campo · Vendedor: {session.activeName} (Alçada desc.{' '}
+            {(session.maxDiscountBps / 100).toFixed(1)}%)
+          </p>
+          <h1 className="text-2xl font-bold text-slate-900 font-display mt-1">
+            {editingOrder
+              ? `Editando Rascunho ${editingOrder.orderNumber}`
+              : 'Novo Pedido Comercial'}
+          </h1>
+        </div>
+        {editingOrder && onCancelEditDraft && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setHeaderDiscountInput('0,00');
+              setDiscountReason('');
+              setNotes('');
+              onCancelEditDraft();
+              onOrderCreated('pedidos');
+            }}
+          >
+            Cancelar Edição
+          </Button>
+        )}
       </div>
+
+      {editingOrder && (
+        <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+          <p>
+            <strong>Modo de edição do pedido {editingOrder.orderNumber}:</strong> ajuste os itens,
+            quantidades, descontos ou condições de pagamento e clique em{' '}
+            <strong>Reenviar Pedido</strong> para retornar à conferência.
+          </p>
+          {editingOrder.returnReason && (
+            <p>
+              <strong>Motivo da devolução:</strong> {editingOrder.returnReason}
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: Step 1 Client + Step 2 Product Picker */}
         <div className="lg:col-span-7 space-y-6">
           {/* Step 1: Client Selection */}
-          <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
+          <section className="rounded-xl border border-[#DCE4EE] bg-white p-4 sm:p-5 shadow-xs space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900 font-display">
                 1. Cliente / Propriedade Rural
               </h2>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setQuickClientOpen(true)}
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                Cadastro Rápido
-              </Button>
+              {!editingOrder && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setQuickClientOpen(true)}
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Cadastro Rápido
+                </Button>
+              )}
             </div>
 
             {selectedClient ? (
-              <div className="p-3.5 rounded-lg bg-[#ecfdf5]/70 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="p-3.5 rounded-lg bg-[#EFF4FA]/75 border border-[#C8DAEE] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold text-slate-900">
                     {selectedClient.name}
@@ -375,14 +480,16 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                     {selectedClient.state}
                   </p>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onSelectClientId('')}
-                >
-                  Trocar Cliente
-                </Button>
+                {!editingOrder && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onSelectClientId('')}
+                  >
+                    Trocar Cliente
+                  </Button>
+                )}
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -401,13 +508,13 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                     Nenhum cliente encontrado. Utilize o botão Cadastro Rápido acima.
                   </p>
                 ) : (
-                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                  <div className="max-h-52 overflow-y-auto divide-y divide-[#EFF4FA] border border-[#DCE4EE] rounded-lg">
                     {filteredClients.map((cli) => (
                       <button
                         key={cli.id}
                         type="button"
                         onClick={() => onSelectClientId(cli.id)}
-                        className="w-full min-h-[48px] px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between gap-3 cursor-pointer"
+                        className="w-full min-h-[48px] px-3.5 py-2.5 text-left hover:bg-[#F6F8FB] flex items-center justify-between gap-3 cursor-pointer"
                       >
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-slate-900 truncate">
@@ -418,7 +525,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                             {cli.city}/{cli.state}
                           </p>
                         </div>
-                        <span className="text-xs font-semibold text-[#14532d] shrink-0">
+                        <span className="text-xs font-semibold text-[#103E70] shrink-0">
                           Selecionar
                         </span>
                       </button>
@@ -430,7 +537,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
           </section>
 
           {/* Step 2: Fast Mobile Product Picker */}
-          <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+          <section className="rounded-xl border border-[#DCE4EE] bg-white p-4 sm:p-5 shadow-xs space-y-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900 font-display">
                 2. Adicionar Produtos ao Pedido
@@ -469,7 +576,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                 Nenhum produto ativo localizado para este filtro.
               </p>
             ) : (
-              <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto border border-slate-200 rounded-lg">
+              <div className="divide-y divide-[#EFF4FA] max-h-[420px] overflow-y-auto border border-[#DCE4EE] rounded-lg">
                 {catalogProducts.map((prod) => {
                   const inCart = cart.find((l) => l.productId === prod.id);
                   const blockedOwnStock =
@@ -481,7 +588,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                   return (
                     <div
                       key={prod.id}
-                      className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70"
+                      className="p-3.5 flex items-center justify-between gap-3 hover:bg-[#F6F8FB]"
                     >
                       <div className="min-w-0 flex-1">
                         <p className="text-xs text-slate-500 font-mono truncate">
@@ -497,7 +604,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                             <span
                               className={`text-xs font-mono tabular-nums ${
                                 blockedOwnStock
-                                  ? 'text-red-700 font-semibold'
+                                  ? 'text-[#92141A] font-semibold'
                                   : 'text-slate-600'
                               }`}
                             >
@@ -514,12 +621,12 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                         </span>
 
                         {inCart ? (
-                          <div className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white p-0.5">
+                          <div className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white p-0.5">
                             <button
                               type="button"
                               onClick={() => updateLineQty(prod.id, -1)}
                               aria-label="Diminuir quantidade"
-                              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-md hover:bg-slate-100 cursor-pointer"
+                              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-md hover:bg-[#F0F4F9] cursor-pointer"
                             >
                               <Minus className="w-4 h-4" />
                             </button>
@@ -530,7 +637,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                               type="button"
                               onClick={() => updateLineQty(prod.id, 1)}
                               aria-label="Aumentar quantidade"
-                              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-md hover:bg-slate-100 cursor-pointer"
+                              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-md hover:bg-[#F0F4F9] cursor-pointer"
                             >
                               <Plus className="w-4 h-4" />
                             </button>
@@ -556,8 +663,8 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
         </div>
 
         {/* Right Column: Step 3 Order Review, Commercial Conditions & Submission */}
-        <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+        <div className="lg:col-span-5 rounded-xl border border-[#DCE4EE] border-t-2 border-t-[#103E70] bg-white p-4 sm:p-5 shadow-xs space-y-4">
+          <div className="flex items-center justify-between border-b border-[#DCE4EE] pb-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900 font-display">
                 3. Conferência e Envio
@@ -570,7 +677,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
               <button
                 type="button"
                 onClick={() => onUpdateCart([])}
-                className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                className="text-xs font-medium text-[#92141A] hover:underline cursor-pointer"
               >
                 Limpar itens
               </button>
@@ -578,11 +685,11 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
           </div>
 
           {cartProductsResolved.length === 0 ? (
-            <p className="text-sm text-slate-500 py-8 text-center border border-dashed border-slate-200 rounded-lg">
+            <p className="text-sm text-slate-500 py-8 text-center border border-dashed border-[#DCE4EE] rounded-lg">
               Adicione produtos na lista ao lado para calcular valores, reservas e rota de faturamento.
             </p>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto pr-1">
+            <div className="divide-y divide-[#EFF4FA] max-h-80 overflow-y-auto pr-1">
               {cartProductsResolved.map((item) => {
                 const lineGross = item.product.salePriceCents * item.quantity;
                 const lineNet = Math.max(0, lineGross - item.discountCents);
@@ -599,7 +706,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                         type="button"
                         onClick={() => removeLine(item.product.id)}
                         aria-label={`Remover ${item.product.name}`}
-                        className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                        className="p-1.5 text-slate-400 hover:text-[#92141A] cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -642,7 +749,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
           )}
 
           {/* Commercial Conditions */}
-          <div className="space-y-3 pt-3 border-t border-slate-200">
+          <div className="space-y-3 pt-3 border-t border-[#DCE4EE]">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Condição de Pagamento Autorizada *
@@ -697,14 +804,14 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
 
           {/* Calculated Summary & Validation Box */}
           {evaluationState.error && (
-            <div className="p-3 rounded-lg bg-red-50 border border-red-200 flex items-start gap-2 text-xs text-red-800">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+            <div className="p-3 rounded-lg bg-[#FDF2F2] border border-[#F5C2C4] flex items-start gap-2 text-xs text-[#741015]">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#92141A]" />
               <span>{evaluationState.error}</span>
             </div>
           )}
 
           {evaluationState.summary && (
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-sm">
+            <div className="p-4 rounded-xl bg-[#F6F8FB] border border-[#DCE4EE] space-y-2 text-sm">
               <div className="flex items-center justify-between text-xs text-slate-600">
                 <span>Rota Operacional:</span>
                 <span className="font-semibold text-slate-900">
@@ -723,14 +830,14 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
                   - {formatCurrency(evaluationState.summary.totalDiscountCents)}
                 </span>
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-slate-200">
+              <div className="flex items-center justify-between pt-2 border-t border-[#DCE4EE]">
                 <span className="font-semibold text-slate-900">Total Líquido do Pedido</span>
-                <span className="text-lg font-bold font-mono text-[#14532d] tabular-nums">
+                <span className="text-lg font-bold font-mono text-[#103E70] tabular-nums">
                   {formatCurrency(evaluationState.summary.totalCents)}
                 </span>
               </div>
               {evaluationState.summary.requiresStockReservation && (
-                <p className="text-[11px] text-emerald-800 flex items-center gap-1 pt-1">
+                <p className="text-[11px] text-[#103E70] font-medium flex items-center gap-1 pt-1">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   Itens de Estoque Próprio terão reserva automática no envio.
                 </p>
@@ -747,7 +854,7 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
               onClick={() => handleSubmitOrder(true)}
             >
               <Save className="w-4 h-4" />
-              Salvar Rascunho
+              {editingOrder ? 'Atualizar Rascunho' : 'Salvar Rascunho'}
             </Button>
             <Button
               type="button"
@@ -760,7 +867,11 @@ export const NewOrderMobileView: React.FC<NewOrderMobileViewProps> = ({
               onClick={() => handleSubmitOrder(false)}
             >
               <Send className="w-4 h-4" />
-              {submitting ? 'Processando...' : 'Enviar Pedido'}
+              {submitting
+                ? 'Processando...'
+                : editingOrder
+                  ? 'Reenviar Pedido'
+                  : 'Enviar Pedido'}
             </Button>
           </div>
         </div>

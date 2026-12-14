@@ -81,12 +81,6 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
 
   const [saving, setSaving] = useState(false);
 
-  if (!session) return null;
-
-  const isAdmin = session.activeRole === UserRole.ADMINISTRADOR;
-  const canCreateClient = hasPermission(session.activeRole, 'CREATE_CLIENT');
-  const canManageSuppliers = hasPermission(session.activeRole, 'MANAGE_SUPPLIERS');
-
   const sellersList = useMemo(
     () =>
       staffDirectory.filter(
@@ -118,7 +112,7 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
       allowedPaymentTermsText: settings.defaultPaymentTerms.join('; '),
       creditLimitInput: '0,00',
       notes: '',
-      sellerStaffId: session.activeStaffId,
+      sellerStaffId: session?.activeStaffId ?? '',
       active: true,
     },
   });
@@ -179,6 +173,12 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
     if (!historyClient) return [];
     return visibleOrders.filter((o) => o.clientId === historyClient.id);
   }, [historyClient, visibleOrders]);
+
+  if (!session) return null;
+
+  const isAdmin = session.activeRole === UserRole.ADMINISTRADOR;
+  const canCreateClient = hasPermission(session.activeRole, 'CREATE_CLIENT');
+  const canManageSuppliers = hasPermission(session.activeRole, 'MANAGE_SUPPLIERS');
 
   const openNewClientModal = () => {
     setEditingClient(null);
@@ -340,7 +340,7 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
           )}
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col sm:flex-row items-center gap-3">
+        <div className="rounded-xl border border-[#DCE4EE] bg-white p-4 flex flex-col sm:flex-row items-center gap-3 shadow-xs">
           <div className="relative flex-1 w-full">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <Input
@@ -363,17 +363,18 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
 
         {filteredSuppliers.length === 0 ? (
           <EmptyState
+            showBrandMark
             title="Nenhum fornecedor ou representada cadastrado"
             description="Cadastre fabricantes (ex: DeLaval), representadas comerciais (ex: CRV Lagoa) e fornecedores parceiros."
             actionLabel={canManageSuppliers ? 'Cadastrar Fornecedor' : undefined}
             onAction={canManageSuppliers ? openNewSupplierModal : undefined}
           />
         ) : (
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="rounded-xl border border-[#DCE4EE] bg-white overflow-hidden shadow-xs">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <tr className="border-b border-[#DCE4EE] bg-[#F0F4F9] text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Código</th>
                     <th className="py-3 px-4">Razão Social / Fantasia</th>
                     <th className="py-3 px-4">Vínculo Operacional</th>
@@ -381,9 +382,9 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
                     <th className="py-3 px-4 text-right">Ações</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
+                <tbody className="divide-y divide-[#EFF4FA] text-sm">
                   {filteredSuppliers.map((sup) => (
-                    <tr key={sup.id} className="hover:bg-slate-50/80">
+                    <tr key={sup.id} className="hover:bg-[#F6F8FB]">
                       <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
                         {sup.code}
                       </td>
@@ -398,7 +399,7 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
                       </td>
                       <td className="py-3 px-4 text-xs font-medium text-slate-700">
                         <span className="inline-flex items-center gap-1.5">
-                          <Truck className="w-3.5 h-3.5 text-[#14532d]" />
+                          <Truck className="w-3.5 h-3.5 text-[#103E70]" />
                           {RELATIONSHIP_LABELS[sup.relationshipType]}
                         </span>
                       </td>
@@ -506,12 +507,12 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
               <Textarea rows={2} {...supplierForm.register('notes')} />
             </div>
 
-            <div className="flex items-center justify-between pt-3 border-t border-slate-200">
+            <div className="flex items-center justify-between pt-3 border-t border-[#DCE4EE]">
               <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
                   {...supplierForm.register('active')}
-                  className="rounded border-slate-300 text-[#14532d]"
+                  className="rounded border-slate-300 text-[#103E70] focus:ring-[#103E70]"
                 />
                 Parceiro ativo
               </label>
@@ -569,7 +570,7 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
       </div>
 
       {/* Filter Bar */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 grid grid-cols-1 md:grid-cols-12 gap-3">
+      <div className="rounded-xl border border-[#DCE4EE] bg-white p-4 grid grid-cols-1 md:grid-cols-12 gap-3 shadow-xs">
         <div className="md:col-span-6 relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <Input
@@ -610,17 +611,18 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
 
       {filteredClients.length === 0 ? (
         <EmptyState
+          showBrandMark
           title="Nenhum cliente encontrado na carteira"
           description="Cadastre fazendas, produtores rurais e empresas agropecuárias com vínculo ao vendedor responsável."
           actionLabel={canCreateClient ? 'Cadastrar Cliente' : undefined}
           onAction={canCreateClient ? openNewClientModal : undefined}
         />
       ) : (
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="rounded-xl border border-[#DCE4EE] bg-white overflow-hidden shadow-xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                <tr className="border-b border-[#DCE4EE] bg-[#F0F4F9] text-xs font-semibold text-slate-600">
                   <th className="py-3 px-4">Código / Doc.</th>
                   <th className="py-3 px-4">Cliente / Propriedade</th>
                   <th className="py-3 px-4">Localidade / Contato</th>
@@ -629,9 +631,9 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
                   <th className="py-3 px-4 text-right">Ações</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-[#EFF4FA] text-sm">
                 {filteredClients.map((cli) => (
-                  <tr key={cli.id} className="hover:bg-slate-50/80">
+                  <tr key={cli.id} className="hover:bg-[#F6F8FB]">
                     <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">
                       <p className="font-semibold text-slate-900">{cli.code}</p>
                       <p className="text-slate-500">
@@ -881,13 +883,13 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-3 border-t border-slate-200">
+          <div className="flex items-center justify-between pt-3 border-t border-[#DCE4EE]">
             <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 {...clientForm.register('active')}
                 disabled={!isAdmin}
-                className="rounded border-slate-300 text-[#14532d]"
+                className="rounded border-slate-300 text-[#103E70] focus:ring-[#103E70]"
               />
               Cliente ativo para emissão de pedidos
             </label>
@@ -917,7 +919,7 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
           </p>
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3 p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+            <div className="grid grid-cols-2 gap-3 p-3.5 rounded-lg bg-[#F6F8FB] border border-[#DCE4EE] text-xs">
               <div>
                 <p className="text-slate-500">Total de Pedidos</p>
                 <p className="text-base font-bold font-mono text-slate-900 mt-0.5 tabular-nums">
@@ -926,7 +928,7 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
               </div>
               <div>
                 <p className="text-slate-500">Faturado / Concluído</p>
-                <p className="text-base font-bold font-mono text-[#14532d] mt-0.5 tabular-nums">
+                <p className="text-base font-bold font-mono text-[#103E70] mt-0.5 tabular-nums">
                   {formatCurrency(
                     clientOrdersHistory
                       .filter(

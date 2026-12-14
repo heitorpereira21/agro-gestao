@@ -61,6 +61,7 @@ export enum AuditModule {
   CLIENTES = 'CLIENTES',
   PEDIDOS = 'PEDIDOS',
   FATURAMENTO = 'FATURAMENTO',
+  FINANCEIRO = 'FINANCEIRO',
   IMPORTACAO = 'IMPORTACAO',
   CONFIGURACAO = 'CONFIGURACAO',
 }
@@ -71,7 +72,9 @@ export type AppSection =
   | 'novo-pedido'
   | 'pedidos'
   | 'faturamento'
+  | 'financeiro'
   | 'estoque'
+  | 'solicitacoes-whatsapp'
   | 'clientes'
   | 'produtos'
   | 'fornecedores'
@@ -148,6 +151,11 @@ export interface Product {
   barcode: string;
   imageUrl: string;
   salePriceCents: number;
+  priceMatrixCents?: number;
+  priceUpdatedTableCents?: number;
+  areaTag?: string;
+  commercialChannel?: string;
+  hasPriceConflict?: boolean;
   operationalClassification: OperationalClassification;
   stockInitialized: boolean;
   physicalStock: number;
@@ -172,6 +180,12 @@ export interface ProductCost {
   id: string;
   productId: string;
   costPriceCents: number;
+  transferBps?: number;
+  arrivalCostCents?: number;
+  markupBps?: number;
+  simplesBps?: number;
+  beforeTaxValueCents?: number;
+  pricingAuditNote?: string;
   lastPurchaseDoc: string;
   internalMarginNotes: string;
   isDemo: boolean;
@@ -266,6 +280,7 @@ export interface OrderItem {
   discountCents: number;
   lineTotalCents: number;
   reservedQty: number;
+  deliveredQuantity?: number;
   fulfillmentStatus: FulfillmentStatus;
   supplierName: string;
   isDemo: boolean;
@@ -344,6 +359,11 @@ export interface AuditLog {
 export interface OperationalSettings {
   id: string;
   companyName: string;
+  legalName?: string;
+  cnpj?: string;
+  stateRegistration?: string;
+  email?: string;
+  cep?: string;
   tradeRepresentationNotes: string;
   phone: string;
   address: string;
@@ -352,7 +372,105 @@ export interface OperationalSettings {
   requireFiscalDocForBilling: boolean;
   defaultMaxSellerDiscountBps: number;
   defaultPaymentTerms: string[];
+  annualSalesGoalCents?: number;
+  monthlySalesGoalCents?: number;
+  quarterlySalesGoalCents?: number;
   updatedByName: string;
+  authorizedEmails: string[];
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type FinancialEntryType =
+  | 'RECEITA_REALIZADA'
+  | 'RECEITA_PREVISTA'
+  | 'DESPESA'
+  | 'ATRASADO';
+
+export type FinancialPaymentMethod =
+  | 'BOLETO'
+  | 'PIX'
+  | 'DEPOSITO'
+  | 'DINHEIRO'
+  | 'CHEQUE'
+  | 'CARTAO'
+  | 'DELAVAL'
+  | 'CRV_LAGOA';
+
+export type FinancialEntryStatus = 'PENDENTE' | 'PAGO' | 'ATRASADO' | 'CANCELADO';
+
+export interface FinancialEntry {
+  id: string;
+  entryType: FinancialEntryType;
+  category: string;
+  description: string;
+  counterpartyName: string;
+  paymentMethod: FinancialPaymentMethod;
+  amountCents: number;
+  budgetCents: number;
+  dueDateIso: string;
+  paidDateIso: string;
+  status: FinancialEntryStatus;
+  responsibleName: string;
+  bankAccountId: string;
+  orderId: string;
+  referenceDoc: string;
+  notes: string;
+  isDemo: boolean;
+  authorizedEmails: string[];
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BankAccount {
+  id: string;
+  name: string;
+  bankName: string;
+  accountNumber: string;
+  balanceCents: number;
+  referenceDateIso: string;
+  active: boolean;
+  isDemo: boolean;
+  authorizedEmails: string[];
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SalesTarget {
+  id: string;
+  scope: 'GLOBAL' | 'CATEGORIA' | 'VENDEDOR' | 'CANAL';
+  targetKey: string;
+  periodLabel: string;
+  annualGoalCents: number;
+  quarterlyGoalCents: number;
+  monthlyGoalCents: number;
+  commissionRateBps: number;
+  technicalServiceRateBps: number;
+  isDemo: boolean;
+  authorizedEmails: string[];
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface OrderDelivery {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  orderItemId: string;
+  productId: string;
+  productCode: string;
+  productName: string;
+  quantityDelivered: number;
+  deliveredAtIso: string;
+  carrierOrReceiver: string;
+  notes: string;
+  actorUid: string;
+  actorName: string;
+  isDemo: boolean;
   authorizedEmails: string[];
   createdByUid: string;
   createdAt?: unknown;

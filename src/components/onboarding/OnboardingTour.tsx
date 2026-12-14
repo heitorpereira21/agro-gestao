@@ -21,6 +21,7 @@ import {
   startOrRestartOnboardingTour,
   subscribeToOnboardingProgress,
 } from '../../services/onboardingService';
+import { BrandLogo } from '../ui/BrandLogo';
 import { Button } from '../ui/Primitives';
 
 type TourPhase = 'IDLE' | 'WELCOME' | 'RUNNING' | 'COMPLETION';
@@ -677,24 +678,27 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
           ref={cardRef}
           className="w-full max-w-lg bg-white rounded-t-2xl sm:rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
         >
-          <div className="bg-[#0d331c] px-6 py-5 text-white flex items-start justify-between gap-4">
-            <div className="space-y-1">
-              <p className="text-xs font-medium text-emerald-200/90">
-                Guia Rápido · {ROLE_LABELS[session.activeRole]} ·{' '}
-                <span className="font-mono tabular-nums">{steps.length} etapas</span>
-              </p>
-              <h2
-                id={dialogTitleId}
-                className="text-lg sm:text-xl font-bold font-display text-white text-balance"
-              >
-                {TOUR_WELCOME_COPY.title}
-              </h2>
+          <div className="bg-[#0A223D] px-6 py-5 text-white flex items-start justify-between gap-4 border-b-2 border-[#92141A]">
+            <div className="space-y-2.5">
+              <BrandLogo variant="framed" size="xs" />
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-sky-200/90">
+                  Guia Rápido · {ROLE_LABELS[session.activeRole]} ·{' '}
+                  <span className="font-mono tabular-nums">{steps.length} etapas</span>
+                </p>
+                <h2
+                  id={dialogTitleId}
+                  className="text-lg sm:text-xl font-bold font-display text-white text-balance"
+                >
+                  {TOUR_WELCOME_COPY.title}
+                </h2>
+              </div>
             </div>
             <button
               type="button"
               onClick={() => void handleDismissWelcome()}
               aria-label="Agora não"
-              className="min-h-[40px] min-w-[40px] -mr-2 -mt-1 inline-flex items-center justify-center rounded-lg text-emerald-100/80 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
+              className="min-h-[40px] min-w-[40px] -mr-2 -mt-1 inline-flex items-center justify-center rounded-lg text-sky-100/80 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -751,7 +755,7 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#14532d] shrink-0">
+              <div className="w-10 h-10 rounded-lg bg-[#EFF4FA] border border-[#C8DAEE] flex items-center justify-center text-[#103E70] shrink-0">
                 <CheckCircle2 className="w-5 h-5" />
               </div>
               <div>
@@ -841,7 +845,7 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
               rx="14"
               ry="14"
               fill="none"
-              stroke="rgba(20, 83, 45, 0.32)"
+              stroke="rgba(16, 62, 112, 0.38)"
               strokeWidth="4"
             />
             <rect
@@ -852,7 +856,7 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
               rx="12"
               ry="12"
               fill="none"
-              stroke="#34d399"
+              stroke="#60A5FA"
               strokeWidth="2"
             />
           </>
@@ -866,19 +870,19 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
         aria-modal="true"
         aria-labelledby={dialogTitleId}
         aria-describedby={dialogDescId}
-        className={`fixed top-0 left-0 pointer-events-auto bg-white rounded-xl border border-slate-200 shadow-2xl p-5 space-y-3.5 ${
+        className={`fixed top-0 left-0 pointer-events-auto bg-white rounded-xl border border-[#DCE4EE] shadow-2xl p-5 space-y-3.5 ${
           prefersReducedMotion ? '' : 'transition-[transform,opacity] duration-150 ease-out'
         }`}
       >
         {/* Top Metadata & Skip Action */}
         <div className="flex items-center justify-between gap-3">
-          <span className="text-xs font-mono font-semibold text-[#14532d] tabular-nums">
+          <span className="text-xs font-mono font-semibold text-[#103E70] tabular-nums">
             Etapa {stepIndex + 1} de {steps.length}
           </span>
           <button
             type="button"
             onClick={() => void handleSkipTour()}
-            className="min-h-[32px] px-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 hover:underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#166534] rounded cursor-pointer whitespace-nowrap"
+            className="min-h-[32px] px-1.5 text-xs font-medium text-slate-500 hover:text-[#103E70] hover:underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#103E70] rounded cursor-pointer whitespace-nowrap"
           >
             Pular tour
           </button>
@@ -886,12 +890,12 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
 
         {/* Compositor-friendly Progress Track */}
         <div
-          className="h-1 w-full bg-slate-100 rounded-full overflow-hidden"
+          className="h-1 w-full bg-[#F0F4F9] rounded-full overflow-hidden"
           aria-hidden="true"
         >
           <div
             ref={progressBarRef}
-            className={`h-full w-full bg-[#14532d] origin-left ${
+            className={`h-full w-full bg-[#103E70] origin-left ${
               prefersReducedMotion ? '' : 'transition-transform duration-150 ease-out'
             }`}
           />

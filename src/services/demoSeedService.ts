@@ -19,15 +19,16 @@ import {
   UserRole,
 } from '../domain/types';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { BOOTSTRAPPED_ADMIN_EMAIL } from './firestoreService';
+import { MEDIA_ASSETS } from '../lib/mediaAssets';
+import { BOOTSTRAPPED_ADMIN_EMAIL, buildAuthorizedEmails } from './firestoreService';
 
 export const DEMO_WORKSPACE_UID = 'demo_admin_agroreal';
 
 const PRODUCT_IMAGES = {
-  milking: '/src/assets/images/prod_milking_liner_1793033013793.jpg',
-  cooling: '/src/assets/images/prod_cooling_tank_1793033015296.jpg',
-  hygiene: '/src/assets/images/prod_hygiene_drum_1793033015857.jpg',
-  cryogenic: '/src/assets/images/prod_cryogenic_tank_1793033017445.jpg',
+  milking: MEDIA_ASSETS.prodMilkingLiner,
+  cooling: MEDIA_ASSETS.prodCoolingTank,
+  hygiene: MEDIA_ASSETS.prodHygieneDrum,
+  cryogenic: MEDIA_ASSETS.prodCryogenicTank,
 };
 
 export interface DemoSeedSummary {
@@ -165,15 +166,10 @@ export async function seedProductionEnvironment(session: ActingSession): Promise
     },
   ];
 
-  const authorizedEmails = Array.from(
-    new Set(
-      [
-        BOOTSTRAPPED_ADMIN_EMAIL,
-        session.authEmail?.toLowerCase(),
-        ...staffList.map((s) => s.email),
-      ].filter((e): e is string => Boolean(e && e.length >= 3))
-    )
-  ).slice(0, 25);
+  const authorizedEmails = buildAuthorizedEmails(
+    staffList.map((s) => ({ email: s.email, role: s.role, active: true })),
+    [session.authEmail ?? '']
+  );
 
   const staffById = new Map(staffList.map((s) => [s.id, s]));
 

@@ -7,9 +7,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { MEDIA_ASSETS } from '../../lib/mediaAssets';
+import { BrandLogo } from '../ui/BrandLogo';
 import { Button, Modal } from '../ui/Primitives';
 
-const LOGIN_HERO_IMAGE = '/src/assets/images/login_agro_hero_1793033012673.jpg';
+const LOGIN_HERO_IMAGE = MEDIA_ASSETS.loginHero;
 
 export const LoginView: React.FC = () => {
   const { signInWithGoogle, authError, authCooldownSeconds } = useApp();
@@ -27,27 +29,26 @@ export const LoginView: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#f8faf9] flex flex-col lg:grid lg:grid-cols-12 items-stretch">
-      <div className="relative lg:col-span-7 bg-[#0f3920] text-white flex flex-col justify-between overflow-hidden min-h-[280px] lg:min-h-screen">
+    <div className="min-h-screen bg-[#F6F8FB] flex flex-col lg:grid lg:grid-cols-12 items-stretch">
+      <div className="relative lg:col-span-7 bg-[#0A223D] text-white flex flex-col justify-between overflow-hidden min-h-[300px] lg:min-h-screen">
         {!heroImgFailed && (
           <img
             src={LOGIN_HERO_IMAGE}
             alt="Instalação leiteira moderna em Minas Gerais atendida pela Agro Real"
             referrerPolicy="no-referrer"
             onError={() => setHeroImgFailed(true)}
-            className="absolute inset-0 w-full h-full object-cover opacity-55"
+            className="absolute inset-0 w-full h-full object-cover opacity-35"
           />
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#092414]/95 via-[#0f3920]/70 to-[#092414]/60" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#07192E]/96 via-[#0A223D]/82 to-[#07192E]/70" />
 
-        <div className="relative z-10 p-6 sm:p-10 lg:p-12">
-          <span className="text-lg sm:text-xl font-bold tracking-tight text-white font-display">
-            Agro Real Gestão
-          </span>
+        <div className="relative z-10 p-6 sm:p-10 lg:p-12 flex items-center justify-between gap-4">
+          <BrandLogo variant="framed" size="lg" />
         </div>
 
         <div className="relative z-10 p-6 sm:p-10 lg:p-12 max-w-2xl">
-          <p className="text-xs font-medium text-emerald-200 tracking-wide mb-3">
+          <div className="w-12 h-1 bg-[#92141A] rounded-full mb-4" aria-hidden="true" />
+          <p className="text-xs font-semibold text-sky-200 tracking-wide mb-2.5 uppercase">
             Revendedor Autorizado DELAVAL · Representante Comercial CRV LAGOA
           </p>
           <h1
@@ -64,24 +65,27 @@ export const LoginView: React.FC = () => {
 
           <div className="mt-8 pt-6 border-t border-white/15 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-200">
             <span className="inline-flex items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <MapPin className="w-3.5 h-3.5 text-sky-300 shrink-0" />
               Rodovia BR-040, KM 794, Juiz de Fora — MG
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <Phone className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <Phone className="w-3.5 h-3.5 text-sky-300 shrink-0" />
               (32) 99955-8451
             </span>
           </div>
         </div>
       </div>
 
-      <div className="lg:col-span-5 flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-16 bg-white">
+      <div className="lg:col-span-5 flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-16 bg-white border-t lg:border-t-0 lg:border-l border-[#DCE4EE]">
         <div className="w-full max-w-md mx-auto">
-          <div className="mb-8">
+          <div className="mb-8 space-y-3">
+            <div className="hidden lg:block pb-2">
+              <BrandLogo variant="default" size="md" />
+            </div>
             <h2 className="text-2xl font-bold text-slate-900 font-display">
               Acesso Restrito à Equipe
             </h2>
-            <p className="text-sm text-slate-600 mt-2 leading-relaxed">
+            <p className="text-sm text-slate-600 leading-relaxed">
               Entre com sua conta corporativa verificada para acessar seu perfil operacional
               (Administrador, Vendedor, Estoquista ou Faturamento).
             </p>
@@ -90,7 +94,7 @@ export const LoginView: React.FC = () => {
           {authError && (
             <div
               role="alert"
-              className="mb-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 leading-relaxed"
+              className="mb-5 rounded-lg border border-[#F5C2C4] bg-[#FDF2F2] px-4 py-3 text-xs text-[#741015] leading-relaxed"
             >
               {authError}
             </div>
@@ -115,16 +119,16 @@ export const LoginView: React.FC = () => {
             <button
               type="button"
               onClick={() => setRecoveryOpen(true)}
-              className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[#103E70] hover:text-[#0B2D52] hover:underline underline-offset-2 transition-colors cursor-pointer"
             >
               <HelpCircle className="w-3.5 h-3.5" />
               Recuperação de acesso e instruções para novos vendedores
             </button>
           </div>
 
-          <div className="mt-10 pt-6 border-t border-slate-200 space-y-3 text-xs text-slate-500">
+          <div className="mt-10 pt-6 border-t border-[#DCE4EE] space-y-3 text-xs text-slate-500">
             <div className="flex items-start gap-2.5">
-              <ShieldCheck className="w-4 h-4 text-[#14532d] shrink-0 mt-0.5" />
+              <ShieldCheck className="w-4 h-4 text-[#103E70] shrink-0 mt-0.5" />
               <p className="leading-relaxed">
                 Sessões autenticadas com verificação de identidade no servidor, segregação de
                 carteira por vendedor e registro imutável em trilha de auditoria.
@@ -169,7 +173,7 @@ export const LoginView: React.FC = () => {
               <span className="font-mono font-medium text-slate-900">(32) 99955-8451</span>.
             </p>
           </div>
-          <div className="pt-3 border-t border-slate-100 flex justify-end">
+          <div className="pt-3 border-t border-[#DCE4EE] flex justify-end">
             <Button type="button" variant="outline" onClick={() => setRecoveryOpen(false)}>
               Entendi
             </Button>

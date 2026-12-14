@@ -1,22 +1,35 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
   signOut as firebaseSignOut,
   User as FirebaseUser,
 } from 'firebase/auth';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
 import { canAccessClientRecord, canAccessOrderRecord } from '../domain/permissions';
 import {
   ActingSession,
   AuditLog,
+  BankAccount,
   Client,
+  FinancialEntry,
   OperationalSettings,
   Order,
+  OrderDelivery,
   OrderHistoryEntry,
   OrderItem,
   Product,
   ProductCost,
+  SalesTarget,
   StaffMember,
   StockMovement,
   Supplier,
@@ -55,14 +68,22 @@ interface AppContextValue {
   dataLoading: boolean;
   dataError: string | null;
   products: Product[];
+  inactiveProductsLoaded: boolean;
+  loadingInactiveProducts: boolean;
+  ensureInactiveProductsLoaded: () => Promise<Product[]>;
   productCostsMap: Map<string, ProductCost>;
+  ensureProductCostsLoaded: (productIds: string[], forceRefresh?: boolean) => Promise<void>;
   clients: Client[];
   visibleClients: Client[];
   orders: Order[];
   visibleOrders: Order[];
   orderItems: OrderItem[];
   orderHistory: OrderHistoryEntry[];
+  orderDeliveries: OrderDelivery[];
   stockMovements: StockMovement[];
+  financialEntries: FinancialEntry[];
+  bankAccounts: BankAccount[];
+  salesTargets: SalesTarget[];
   suppliers: Supplier[];
   staffDirectory: StaffMember[];
   auditLogs: AuditLog[];
@@ -72,10 +93,15 @@ interface AppContextValue {
 const DEFAULT_SETTINGS: OperationalSettings = {
   id: 'global',
   companyName: 'Agro Real Comércio e Representação Agropecuária',
+  legalName: 'Z.I.M REPRESENTAÇÃO COMERCIAL LTDA',
+  cnpj: '23.553.651/0001-04',
+  stateRegistration: '0045981560045',
+  email: 'agroreal23@gmail.com',
+  cep: '36033-005',
   tradeRepresentationNotes:
     'Segmentos: Comércio e representação agropecuária · Revendedor autorizado DELAVAL · Representante comercial CRV LAGOA',
   phone: '(32) 99955-8451',
-  address: 'Rodovia BR-040, KM 794, Juiz de Fora - MG',
+  address: 'ROD BR-040, 0 - KM 794 - SALVATERRA - Juiz de Fora/MG',
   allowNegativeStock: false,
   enableMultiWarehouse: true,
   requireFiscalDocForBilling: true,
@@ -88,6 +114,9 @@ const DEFAULT_SETTINGS: OperationalSettings = {
     'Faturamento Direto Representada',
     'Faturamento Direto Fornecedor',
   ],
+  annualSalesGoalCents: 329500000,
+  monthlySalesGoalCents: 27458333,
+  quarterlySalesGoalCents: 82375000,
   updatedByName: 'Sistema',
   authorizedEmails: [BOOTSTRAPPED_ADMIN_EMAIL],
   createdByUid: DEMO_WORKSPACE_UID,
@@ -118,13 +147,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState<string | null>(null);
 
-  const [products, setProducts] = useState<Product[]>([]);
+  const [activeProducts, setActiveProducts] = useState<Product[]>([]);
+  const [inactiveProducts, setInactiveProducts] = useState<Product[]>([]);
+  const [inactiveProductsLoaded, setInactiveProductsLoaded] = useState(false);
+  const [loadingInactiveProducts, setLoadingInactiveProducts] = useState(false);
   const [productCosts, setProductCosts] = useState<ProductCost[]>([]);
+  const requestedCostIdsRef = useRef<Set<string>>(new Set());
   const [clients, setClients] = useState<Client[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [orderItems, setOrderItems] = useState<OrderItem[]>([]);
   const [orderHistory, setOrderHistory] = useState<OrderHistoryEntry[]>([]);
+  const [orderDeliveries, setOrderDeliveries] = useState<OrderDelivery[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [financialEntries, setFinancialEntries] = useState<FinancialEntry[]>([]);
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
+  const [salesTargets, setSalesTargets] = useState<SalesTarget[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [staffDirectory, setStaffDirectory] = useState<StaffMember[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -143,8 +180,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Track Firebase Auth session (optional while login gate is disabled for demonstration)
   useEffect(() => {
+    let isMounted = true;
+    let resolvedOnce = false;
+    const authSafetyTimer = window.setTimeout(() => {
+      if (isMounted && !resolvedOnce) {
+        setAuthReady(true);
+      }
+    }, 4500);
+
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!isMounted) return;
+      resolvedOnce = true;
+      window.clearTimeout(authSafetyTimer);
       setFirebaseUser(user);
+      requestedCostIdsRef.current.clear();
+      setProductCosts([]);
+      setInactiveProducts([]);
+      setInactiveProductsLoaded(false);
+
       if (!user) {
         setUserProfile(null);
         // In temporary open demonstration mode (no login), allow full profile switching
@@ -153,23 +206,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
+      const email = (user.email ?? '').trim().toLowerCase();
+      const isBootstrapped = email === BOOTSTRAPPED_ADMIN_EMAIL;
+
       try {
-        const synced = await ensureAuthenticatedUserProfile({
-          uid: user.uid,
-          email: user.email ?? '',
-          displayName: user.displayName ?? '',
-        });
+        const synced = await Promise.race([
+          ensureAuthenticatedUserProfile({
+            uid: user.uid,
+            email: user.email ?? '',
+            displayName: user.displayName ?? '',
+          }),
+          new Promise<never>((_, reject) =>
+            window.setTimeout(() => reject(new Error('SYNC_TIMEOUT')), 5000)
+          ),
+        ]);
+        if (!isMounted) return;
         setUserProfile(synced.profile);
         setIsRealAdmin(synced.isAdminUser);
         setAuthError(null);
       } catch (err) {
+        if (!isMounted) return;
         console.error('Erro ao sincronizar perfil:', err);
-        setAuthError('Não foi possível sincronizar seu perfil de acesso. Tente novamente.');
+        const msg = err instanceof Error ? err.message : String(err);
+        const isQuota =
+          msg.includes('resource-exhausted') ||
+          msg.includes('Quota exceeded') ||
+          msg.includes('RESOURCE_EXHAUSTED');
+
+        // Fallback profile so the workspace renders cleanly instead of hanging on spinner
+        setUserProfile({
+          id: user.uid,
+          uid: user.uid,
+          displayName: user.displayName || email.split('@')[0] || 'Usuário Agro Real',
+          role: isBootstrapped ? UserRole.ADMINISTRADOR : UserRole.VENDEDOR,
+          sellerCode: isBootstrapped ? 'ADM-01' : 'VEND-LOCAL',
+          region: 'Juiz de Fora — MG',
+          commissionRateBps: isBootstrapped ? 0 : 300,
+          maxDiscountBps: isBootstrapped ? 5000 : 800,
+          active: true,
+          isDemo: false,
+          createdByUid: user.uid,
+        });
+        setIsRealAdmin(isBootstrapped);
+        setAuthError(null);
+        if (isQuota) {
+          setDataError(
+            'Cota diária gratuita de leituras do Firestore atingida. Os dados voltam automaticamente após a reinicialização diária (meia-noite Horário do Pacífico) ou ao atualizar o plano no Firebase Console.'
+          );
+        } else {
+          setDataError(
+            'Não foi possível sincronizar o perfil no Firestore no momento. Operando em modo de contingência.'
+          );
+        }
       } finally {
-        setAuthReady(true);
+        if (isMounted) {
+          setAuthReady(true);
+        }
       }
     });
-    return () => unsub();
+    return () => {
+      isMounted = false;
+      window.clearTimeout(authSafetyTimer);
+      unsub();
+    };
   }, []);
 
   // Real-time Firestore subscriptions (works both in Open Demo Mode and Authenticated Mode)
@@ -178,6 +277,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // If a Google user is signing in, wait until userProfile finishes syncing
     if (firebaseUser && !userProfile) return;
 
+    let active = true;
     setDataLoading(true);
     setDataError(null);
 
@@ -187,32 +287,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : (firebaseUser.email ?? '').toLowerCase();
     const isBootstrappedReal = !isDemoGuest && effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
 
-    const reportListenerError = (path: string) => (err: Error) => {
+    const reportListenerError = (path: string) => (err: unknown) => {
+      if (!active) return;
       const errObj = {
-        error: err.message,
+        error: err instanceof Error ? err.message : String(err),
+        code: typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '',
         operationType: OperationType.LIST,
         path,
         userId: firebaseUser?.uid ?? DEMO_WORKSPACE_UID,
       };
       console.error('Firestore Error: ', JSON.stringify(errObj));
-      setDataError(`Falha na leitura em tempo real (${path}). Verifique suas permissões.`);
+
+      const isQuotaError =
+        errObj.code === 'resource-exhausted' ||
+        errObj.error.includes('Quota exceeded') ||
+        errObj.error.includes('RESOURCE_EXHAUSTED');
+
+      if (isQuotaError) {
+        setDataError(
+          'Cota diária gratuita de leituras do Firestore atingida. Os dados voltam automaticamente após a reinicialização diária (meia-noite Horário do Pacífico) ou ao atualizar o plano no Firebase Console.'
+        );
+      } else if (errObj.code === 'permission-denied') {
+        setDataError((prev) =>
+          prev && prev.includes('Cota diária')
+            ? prev
+            : `Falha na leitura em tempo real (${path}). Verifique suas permissões.`
+        );
+      } else {
+        setDataError((prev) =>
+          prev && prev.includes('Cota diária')
+            ? prev
+            : `Falha na leitura em tempo real (${path}). Verifique sua conexão e tente novamente.`
+        );
+      }
       setDataLoading(false);
     };
 
-    const unsubscribers: Array<() => void> = [];
+    const loadingSafetyTimer = window.setTimeout(() => {
+      if (active) {
+        setDataLoading(false);
+      }
+    }, 5000);
 
-    // 1. Products
+    const unsubscribers: Array<() => void> = [
+      () => window.clearTimeout(loadingSafetyTimer),
+    ];
+
+    // 1. Active Products only in real-time (~1.2k docs instead of 11.5k to preserve read quota)
     const productsQuery = isBootstrappedReal
-      ? query(collection(db, 'products'))
+      ? query(collection(db, 'products'), where('active', '==', true), limit(2500))
       : query(
           collection(db, 'products'),
-          where('authorizedEmails', 'array-contains', effectiveAuthEmail)
+          where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+          where('active', '==', true),
+          limit(2500)
         );
     unsubscribers.push(
       onSnapshot(
         productsQuery,
         (snap) => {
-          setProducts(
+          setActiveProducts(
             snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }))
               .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
@@ -225,10 +359,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 2. Suppliers
     const suppliersQuery = isBootstrappedReal
-      ? query(collection(db, 'suppliers'))
+      ? query(collection(db, 'suppliers'), limit(200))
       : query(
           collection(db, 'suppliers'),
-          where('authorizedEmails', 'array-contains', effectiveAuthEmail)
+          where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+          limit(200)
         );
     unsubscribers.push(
       onSnapshot(
@@ -242,17 +377,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 3. Staff Directory
+    // 3. Staff Directory (bounded)
     const staffQuery = isBootstrappedReal
-      ? query(collection(db, 'staff_directory'))
+      ? query(collection(db, 'staff_directory'), limit(200))
       : query(
           collection(db, 'staff_directory'),
-          where('authorizedEmails', 'array-contains', effectiveAuthEmail)
+          where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+          limit(200)
         );
     unsubscribers.push(
       onSnapshot(
         staffQuery,
         (snap) => {
+          if (!active) return;
           setStaffDirectory(
             snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<StaffMember, 'id'>) }))
@@ -263,19 +400,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 4. Clients
+    // 4. Clients (bounded)
     const clientsQuery = isBootstrappedReal
-      ? query(collection(db, 'clients'))
+      ? query(collection(db, 'clients'), limit(2500))
       : !isDemoGuest && userProfile?.role === UserRole.VENDEDOR
-        ? query(collection(db, 'clients'), where('sellerEmail', '==', effectiveAuthEmail))
+        ? query(
+            collection(db, 'clients'),
+            where('sellerEmail', '==', effectiveAuthEmail),
+            limit(2500)
+          )
         : query(
             collection(db, 'clients'),
-            where('authorizedEmails', 'array-contains', effectiveAuthEmail)
+            where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+            limit(2500)
           );
     unsubscribers.push(
       onSnapshot(
         clientsQuery,
         (snap) => {
+          if (!active) return;
           setClients(
             snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<Client, 'id'>) }))
@@ -286,19 +429,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 5. Orders
+    // 5. Orders (bounded)
     const ordersQuery = isBootstrappedReal
-      ? query(collection(db, 'orders'))
+      ? query(collection(db, 'orders'), limit(1500))
       : !isDemoGuest && userProfile?.role === UserRole.VENDEDOR
-        ? query(collection(db, 'orders'), where('sellerEmail', '==', effectiveAuthEmail))
+        ? query(
+            collection(db, 'orders'),
+            where('sellerEmail', '==', effectiveAuthEmail),
+            limit(1500)
+          )
         : query(
             collection(db, 'orders'),
-            where('authorizedEmails', 'array-contains', effectiveAuthEmail)
+            where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+            limit(1500)
           );
     unsubscribers.push(
       onSnapshot(
         ordersQuery,
         (snap) => {
+          if (!active) return;
           setOrders(
             sortByCreatedAtDesc(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }))
@@ -309,17 +458,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 6. Order Items
+    // 6. Order Items (bounded)
     const itemsQuery = isBootstrappedReal
-      ? query(collection(db, 'order_items'))
+      ? query(collection(db, 'order_items'), limit(6000))
       : query(
           collection(db, 'order_items'),
-          where('authorizedEmails', 'array-contains', effectiveAuthEmail)
+          where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+          limit(6000)
         );
     unsubscribers.push(
       onSnapshot(
         itemsQuery,
         (snap) => {
+          if (!active) return;
           setOrderItems(
             snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderItem, 'id'>) }))
           );
@@ -328,17 +479,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 7. Order History
+    // 7. Order History (bounded)
     const historyQuery = isBootstrappedReal
-      ? query(collection(db, 'order_history'))
+      ? query(collection(db, 'order_history'), limit(3000))
       : query(
           collection(db, 'order_history'),
-          where('authorizedEmails', 'array-contains', effectiveAuthEmail)
+          where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+          limit(3000)
         );
     unsubscribers.push(
       onSnapshot(
         historyQuery,
         (snap) => {
+          if (!active) return;
           setOrderHistory(
             sortByCreatedAtDesc(
               snap.docs.map((d) => ({
@@ -352,12 +505,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 8. Stock Movements
+    // 8. Stock Movements (bounded to save daily quota)
     const movementsQuery = isBootstrappedReal
-      ? query(collection(db, 'stock_movements'))
+      ? query(collection(db, 'stock_movements'), limit(2000))
       : query(
           collection(db, 'stock_movements'),
-          where('authorizedEmails', 'array-contains', effectiveAuthEmail)
+          where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+          limit(2000)
         );
     unsubscribers.push(
       onSnapshot(
@@ -375,10 +529,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 9. Settings
     const settingsQuery = isBootstrappedReal
-      ? query(collection(db, 'settings'))
+      ? query(collection(db, 'settings'), limit(10))
       : query(
           collection(db, 'settings'),
-          where('authorizedEmails', 'array-contains', effectiveAuthEmail)
+          where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+          limit(10)
         );
     unsubscribers.push(
       onSnapshot(
@@ -396,38 +551,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 10. Restricted Admin-Only Collections (Product Costs & Audit Logs)
+    // 10. Restricted Admin-Only Collections (Audit Logs bounded; Product Costs lazy-loaded on demand)
     if (isBootstrappedReal || isDemoGuest) {
-      const costsQuery = isBootstrappedReal
-        ? query(collection(db, 'product_costs'))
-        : query(
-            collection(db, 'product_costs'),
-            where('createdByUid', '==', DEMO_WORKSPACE_UID)
-          );
-
-      unsubscribers.push(
-        onSnapshot(
-          costsQuery,
-          (snap) => {
-            setProductCosts(
-              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductCost, 'id'>) }))
-            );
-          },
-          reportListenerError('product_costs')
-        )
-      );
-
       const auditsQuery = isBootstrappedReal
-        ? query(collection(db, 'audit_logs'))
+        ? query(collection(db, 'audit_logs'), limit(500))
         : query(
             collection(db, 'audit_logs'),
-            where('authorizedEmails', 'array-contains', BOOTSTRAPPED_ADMIN_EMAIL)
+            where('authorizedEmails', 'array-contains', BOOTSTRAPPED_ADMIN_EMAIL),
+            limit(500)
           );
 
       unsubscribers.push(
         onSnapshot(
           auditsQuery,
           (snap) => {
+            if (!active) return;
             setAuditLogs(
               sortByCreatedAtDesc(
                 snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) }))
@@ -437,9 +575,110 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           reportListenerError('audit_logs')
         )
       );
+    } else {
+      setAuditLogs([]);
+    }
+
+    // 11. Partial Post-NF-e Order Deliveries (bounded)
+    const deliveriesQuery = isBootstrappedReal
+      ? query(collection(db, 'order_deliveries'), limit(2000))
+      : query(
+          collection(db, 'order_deliveries'),
+          where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+          limit(2000)
+        );
+    unsubscribers.push(
+      onSnapshot(
+        deliveriesQuery,
+        (snap) => {
+          if (!active) return;
+          setOrderDeliveries(
+            sortByCreatedAtDesc(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderDelivery, 'id'>) }))
+            )
+          );
+        },
+        reportListenerError('order_deliveries')
+      )
+    );
+
+    // 12. Financial Entries, Bank Accounts & Sales Targets (Admin, Billing & Open Workspace)
+    const canListenFinance =
+      isBootstrappedReal ||
+      isDemoGuest ||
+      userProfile?.role === UserRole.ADMINISTRADOR ||
+      userProfile?.role === UserRole.FATURAMENTO;
+
+    if (canListenFinance) {
+      const finQuery = isBootstrappedReal
+        ? query(collection(db, 'financial_entries'), limit(2500))
+        : query(
+            collection(db, 'financial_entries'),
+            where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+            limit(2500)
+          );
+      unsubscribers.push(
+        onSnapshot(
+          finQuery,
+          (snap) => {
+            if (!active) return;
+            setFinancialEntries(
+              snap.docs
+                .map((d) => ({ id: d.id, ...(d.data() as Omit<FinancialEntry, 'id'>) }))
+                .sort((a, b) => a.dueDateIso.localeCompare(b.dueDateIso))
+            );
+          },
+          reportListenerError('financial_entries')
+        )
+      );
+
+      const bankQuery = isBootstrappedReal
+        ? query(collection(db, 'bank_accounts'), limit(100))
+        : query(
+            collection(db, 'bank_accounts'),
+            where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+            limit(100)
+          );
+      unsubscribers.push(
+        onSnapshot(
+          bankQuery,
+          (snap) => {
+            if (!active) return;
+            setBankAccounts(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BankAccount, 'id'>) }))
+            );
+          },
+          reportListenerError('bank_accounts')
+        )
+      );
+
+      const targetsQuery = isBootstrappedReal
+        ? query(collection(db, 'sales_targets'), limit(500))
+        : query(
+            collection(db, 'sales_targets'),
+            where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+            limit(500)
+          );
+      unsubscribers.push(
+        onSnapshot(
+          targetsQuery,
+          (snap) => {
+            if (!active) return;
+            setSalesTargets(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SalesTarget, 'id'>) }))
+            );
+          },
+          reportListenerError('sales_targets')
+        )
+      );
+    } else {
+      setFinancialEntries([]);
+      setBankAccounts([]);
+      setSalesTargets([]);
     }
 
     return () => {
+      active = false;
       unsubscribers.forEach((fn) => fn());
     };
   }, [authReady, firebaseUser, userProfile]);
@@ -550,6 +789,103 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [authReady, firebaseUser, userProfile, isRealAdmin, simulatedIdentity, staffDirectory]);
 
+  const products = useMemo(() => {
+    if (inactiveProducts.length === 0) return activeProducts;
+    const activeIds = new Set(activeProducts.map((p) => p.id));
+    const merged = [
+      ...activeProducts,
+      ...inactiveProducts.filter((p) => !activeIds.has(p.id)),
+    ];
+    return merged.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [activeProducts, inactiveProducts]);
+
+  const ensureInactiveProductsLoaded = useCallback(async (): Promise<Product[]> => {
+    if (inactiveProductsLoaded) return inactiveProducts;
+    if (!authReady || loadingInactiveProducts) return inactiveProducts;
+
+    const isDemoGuest = !firebaseUser;
+    const effectiveAuthEmail = isDemoGuest
+      ? BOOTSTRAPPED_ADMIN_EMAIL
+      : (firebaseUser.email ?? '').toLowerCase();
+    const isBootstrappedReal = !isDemoGuest && effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+
+    setLoadingInactiveProducts(true);
+    try {
+      const q = isBootstrappedReal
+        ? query(collection(db, 'products'), where('active', '==', false), limit(12000))
+        : query(
+            collection(db, 'products'),
+            where('authorizedEmails', 'array-contains', effectiveAuthEmail),
+            where('active', '==', false),
+            limit(12000)
+          );
+      const snap = await getDocs(q);
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+      setInactiveProducts(list);
+      setInactiveProductsLoaded(true);
+      return list;
+    } catch (err) {
+      console.error('Erro ao carregar produtos inativos sob demanda:', err);
+      return inactiveProducts;
+    } finally {
+      setLoadingInactiveProducts(false);
+    }
+  }, [authReady, firebaseUser, inactiveProducts, inactiveProductsLoaded, loadingInactiveProducts]);
+
+  const ensureProductCostsLoaded = useCallback(
+    async (productIds: string[], forceRefresh = false): Promise<void> => {
+      if (!authReady) return;
+      const isDemoGuest = !firebaseUser;
+      const effectiveAuthEmail = isDemoGuest
+        ? BOOTSTRAPPED_ADMIN_EMAIL
+        : (firebaseUser.email ?? '').toLowerCase();
+      const isBootstrappedReal = !isDemoGuest && effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+      if (!isBootstrappedReal && !isDemoGuest) return;
+
+      const targets = Array.from(new Set(productIds)).filter(
+        (id) => id && (forceRefresh || !requestedCostIdsRef.current.has(id))
+      );
+      if (targets.length === 0) return;
+
+      targets.forEach((id) => requestedCostIdsRef.current.add(id));
+
+      try {
+        const fetched: ProductCost[] = [];
+        for (let i = 0; i < targets.length; i += 25) {
+          const slice = targets.slice(i, i + 25);
+          const snaps = await Promise.all(
+            slice.map((id) => getDoc(doc(db, 'product_costs', id)))
+          );
+          for (const snap of snaps) {
+            if (snap.exists()) {
+              fetched.push({
+                id: snap.id,
+                ...(snap.data() as Omit<ProductCost, 'id'>),
+              });
+            }
+          }
+        }
+        if (fetched.length > 0) {
+          setProductCosts((prev) => {
+            const map = new Map(prev.map((c) => [c.productId, c]));
+            for (const c of fetched) {
+              map.set(c.productId, c);
+            }
+            return Array.from(map.values());
+          });
+        }
+      } catch (err) {
+        targets.forEach((id) => {
+          if (!forceRefresh) requestedCostIdsRef.current.delete(id);
+        });
+        console.error('Erro ao carregar custos restritos sob demanda:', err);
+      }
+    },
+    [authReady, firebaseUser]
+  );
+
   const productCostsMap = useMemo(() => {
     if (!session || session.activeRole !== UserRole.ADMINISTRADOR) {
       return new Map<string, ProductCost>();
@@ -587,14 +923,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dataLoading,
     dataError,
     products,
+    inactiveProductsLoaded,
+    loadingInactiveProducts,
+    ensureInactiveProductsLoaded,
     productCostsMap,
+    ensureProductCostsLoaded,
     clients,
     visibleClients,
     orders,
     visibleOrders,
     orderItems,
     orderHistory,
+    orderDeliveries,
     stockMovements,
+    financialEntries,
+    bankAccounts,
+    salesTargets,
     suppliers,
     staffDirectory,
     auditLogs: session?.activeRole === UserRole.ADMINISTRADOR ? auditLogs : [],

@@ -18,6 +18,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { BrandLogo } from '../components/ui/BrandLogo';
 import {
   Button,
   ClassificationText,
@@ -58,8 +59,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   } = useApp();
 
   const [period, setPeriod] = useState<PeriodPreset>('ALL');
-
-  if (!session) return null;
 
   const startDate = useMemo(() => {
     const now = new Date();
@@ -107,8 +106,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       aggregateProductSales({
         orders: visibleOrders,
         orderItems: scopedOrderItems,
+        startDate,
+        endDate: null,
       }).slice(0, 6),
-    [visibleOrders, scopedOrderItems]
+    [visibleOrders, scopedOrderItems, startDate]
   );
 
   const sellerChartData = useMemo(
@@ -137,6 +138,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
 
   const recentOrders = useMemo(() => visibleOrders.slice(0, 6), [visibleOrders]);
 
+  if (!session) return null;
+
   const isDatabaseEmpty =
     products.length === 0 && visibleOrders.length === 0 && visibleClients.length === 0;
 
@@ -145,18 +148,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
 
   return (
     <div className="space-y-6">
-      {/* Header & Period Filter */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-slate-500">
-            {ROLE_LABELS[session.activeRole]} · Operação Comercial & Estoque Integrado
-          </p>
-          <h1 className="text-2xl font-bold text-slate-900 font-display mt-1">
-            Painel Executivo Agro Real
-          </h1>
+      {/* Executive Brand Header & Period Filter */}
+      <div className="rounded-xl border border-[#DCE4EE] bg-white px-5 py-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
+          <div className="shrink-0">
+            <BrandLogo variant="default" size="sm" />
+          </div>
+          <div className="hidden sm:block w-px h-9 bg-[#DCE4EE] shrink-0" aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-slate-500">
+              {ROLE_LABELS[session.activeRole]} · Operação Comercial & Estoque Integrado
+            </p>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 font-display mt-0.5 truncate">
+              Painel Executivo Agro Real
+            </h1>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <div className="w-48">
             <Select
               value={period}
@@ -181,7 +190,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
 
       {/* Empty Database Production Setup Card */}
       {!dataLoading && isDatabaseEmpty && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <div className="rounded-xl border border-[#C8DAEE] bg-[#EFF4FA]/50 p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="space-y-1 max-w-2xl">
             <h2 className="text-base font-semibold text-slate-900 font-display">
               Ambiente de produção pronto para operação comercial
@@ -222,10 +231,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       {/* 4 Disciplined KPI Cards — Strict Separation of Registered Orders vs Billed/Concluded Sales */}
       <div data-tour="dashboard" className="space-y-6">
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-2">
+        <div className="rounded-xl border border-[#DCE4EE] bg-white p-5 space-y-2 shadow-xs">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span>Pedidos Registrados (Ativos)</span>
-            <ShoppingCart className="w-4 h-4 text-slate-400" />
+            <ShoppingCart className="w-4 h-4 text-[#103E70]/70" />
           </div>
           <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums">
             {formatCurrency(metrics.registeredOrdersValueCents)}
@@ -235,7 +244,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-2">
+        <div className="rounded-xl border border-[#DCE4EE] bg-white p-5 space-y-2 shadow-xs">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span>Aguardando Faturamento</span>
             <ClipboardCheck className="w-4 h-4 text-amber-600" />
@@ -248,12 +257,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-2">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+        <div className="rounded-xl border border-[#C8DAEE] border-t-2 border-t-[#103E70] bg-white p-5 space-y-2 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-600">
             <span>Vendas Faturadas / Concluídas</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-700" />
           </div>
-          <p className="text-2xl font-bold text-[#14532d] font-mono tabular-nums">
+          <p className="text-2xl font-bold text-[#103E70] font-mono tabular-nums">
             {formatCurrency(totalRealizedRevenueCents)}
           </p>
           <p className="text-xs text-slate-500 tabular-nums">
@@ -261,12 +270,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-2">
+        <div
+          className={`rounded-xl border bg-white p-5 space-y-2 shadow-xs ${
+            metrics.belowMinStockCount + metrics.zeroAvailableStockCount > 0
+              ? 'border-[#DCE4EE] border-t-2 border-t-[#92141A]'
+              : 'border-[#DCE4EE]'
+          }`}
+        >
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span>Alertas de Estoque Próprio</span>
-            <Boxes className="w-4 h-4 text-slate-500" />
+            <Boxes
+              className={`w-4 h-4 ${
+                metrics.belowMinStockCount + metrics.zeroAvailableStockCount > 0
+                  ? 'text-[#92141A]'
+                  : 'text-slate-500'
+              }`}
+            />
           </div>
-          <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums">
+          <p
+            className={`text-2xl font-bold font-mono tabular-nums ${
+              metrics.belowMinStockCount + metrics.zeroAvailableStockCount > 0
+                ? 'text-[#92141A]'
+                : 'text-slate-900'
+            }`}
+          >
             {metrics.belowMinStockCount + metrics.zeroAvailableStockCount}
           </p>
           <p className="text-xs text-slate-500 tabular-nums">
@@ -279,7 +306,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       {session.activeRole !== UserRole.ESTOQUISTA && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Seller Performance Chart */}
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+          <div className="lg:col-span-7 rounded-xl border border-[#DCE4EE] bg-white p-5 space-y-4 shadow-xs">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 font-display">
@@ -292,7 +319,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
             </div>
 
             {sellerChartData.length === 0 ? (
-              <div className="h-64 flex items-center justify-center text-sm text-slate-500 border border-dashed border-slate-200 rounded-lg">
+              <div className="h-64 flex items-center justify-center text-sm text-slate-500 border border-dashed border-[#DCE4EE] rounded-lg">
                 Sem pedidos registrados no período selecionado para gerar gráfico comparativo.
               </div>
             ) : (
@@ -302,11 +329,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                     data={sellerChartData}
                     margin={{ top: 10, right: 16, left: 8, bottom: 8 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#DCE4EE" vertical={false} />
                     <XAxis
                       dataKey="vendedor"
                       tick={{ fontSize: 12, fill: '#475569' }}
-                      axisLine={{ stroke: '#cbd5e1' }}
+                      axisLine={{ stroke: '#CBD5E1' }}
                     />
                     <YAxis
                       tick={{ fontSize: 11, fill: '#475569' }}
@@ -322,7 +349,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                       ]}
                       contentStyle={{
                         borderRadius: '8px',
-                        borderColor: '#cbd5e1',
+                        borderColor: '#C8DAEE',
                         fontSize: '12px',
                       }}
                     />
@@ -330,13 +357,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                     <Bar
                       dataKey="pedidosRegistrados"
                       name="Pedidos Registrados"
-                      fill="#94a3b8"
+                      fill="#94A3B8"
                       radius={[4, 4, 0, 0]}
                     />
                     <Bar
                       dataKey="faturadoConcluido"
                       name="Faturado / Concluído"
-                      fill="#14532d"
+                      fill="#103E70"
                       radius={[4, 4, 0, 0]}
                     />
                   </BarChart>
@@ -346,7 +373,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </div>
 
           {/* Top Products Table / Summary */}
-          <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between space-y-4">
+          <div className="lg:col-span-5 rounded-xl border border-[#DCE4EE] bg-white p-5 flex flex-col justify-between space-y-4 shadow-xs">
             <div>
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div>
@@ -361,7 +388,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                   <button
                     type="button"
                     onClick={() => onNavigate('relatorios')}
-                    className="text-xs font-semibold text-[#14532d] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    className="text-xs font-semibold text-[#103E70] hover:text-[#92141A] hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
                     Relatórios <ArrowRight className="w-3.5 h-3.5" />
                   </button>
@@ -413,8 +440,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         {canAccessSection(session.activeRole, 'pedidos') ||
         canAccessSection(session.activeRole, 'faturamento') ? (
-          <div className="xl:col-span-8 rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div className="xl:col-span-8 rounded-xl border border-[#DCE4EE] bg-white overflow-hidden shadow-xs">
+            <div className="px-5 py-4 border-b border-[#DCE4EE] flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 font-display">
                   Últimos Pedidos Comerciais
@@ -444,6 +471,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
             ) : recentOrders.length === 0 ? (
               <div className="p-6">
                 <EmptyState
+                  showBrandMark
                   title="Nenhum pedido registrado"
                   description="Os pedidos enviados pelos vendedores aparecerão aqui em tempo real com rastreabilidade completa."
                   actionLabel={
@@ -462,7 +490,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <tr className="border-b border-[#DCE4EE] bg-[#F0F4F9] text-xs font-semibold text-slate-600">
                       <th className="py-3 px-4">Pedido / Data</th>
                       <th className="py-3 px-4">Cliente / Vendedor</th>
                       <th className="py-3 px-4">Fluxo</th>
@@ -470,9 +498,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                       <th className="py-3 px-4 text-right">Total Líquido</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
+                  <tbody className="divide-y divide-[#EFF4FA] text-sm">
                     {recentOrders.map((ord) => (
-                      <tr key={ord.id} className="hover:bg-slate-50/80">
+                      <tr key={ord.id} className="hover:bg-[#F6F8FB]">
                         <td className="py-3 px-4 whitespace-nowrap">
                           <p className="font-mono text-xs font-semibold text-slate-900">
                             {ord.orderNumber}
@@ -512,10 +540,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
             canAccessSection(session.activeRole, 'faturamento')
               ? 'xl:col-span-4'
               : 'xl:col-span-12'
-          } rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col justify-between`}
+          } rounded-xl border border-[#DCE4EE] bg-white overflow-hidden flex flex-col justify-between shadow-xs`}
         >
           <div>
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="px-5 py-4 border-b border-[#DCE4EE] flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 font-display">
                   Atenção no Estoque Próprio
@@ -541,7 +569,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                 Todos os itens de estoque próprio estão com saldo regular acima do mínimo.
               </div>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-[#EFF4FA]">
                 {lowStockItems.map((prod) => (
                   <div
                     key={prod.id}
@@ -562,7 +590,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                       ) : (
                         <span
                           className={`text-xs font-mono font-semibold tabular-nums ${
-                            prod.availableStock === 0 ? 'text-red-700' : 'text-amber-700'
+                            prod.availableStock === 0 ? 'text-[#92141A]' : 'text-amber-700'
                           }`}
                         >
                           Disp: {prod.availableStock} {prod.unit}

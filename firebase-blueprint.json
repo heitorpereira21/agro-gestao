@@ -98,8 +98,8 @@
       "description": "Commercial catalog product with operational classification and real-time stock counters.",
       "type": "object",
       "properties": {
-        "internalCode": { "type": "string", "minLength": 2, "maxLength": 40 },
-        "sku": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "internalCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 60 },
         "name": { "type": "string", "minLength": 2, "maxLength": 160 },
         "description": { "type": "string", "maxLength": 1000 },
         "category": { "type": "string", "minLength": 2, "maxLength": 80 },
@@ -108,6 +108,11 @@
         "barcode": { "type": "string", "maxLength": 60 },
         "imageUrl": { "type": "string", "maxLength": 300 },
         "salePriceCents": { "type": "integer" },
+        "priceMatrixCents": { "type": "integer" },
+        "priceUpdatedTableCents": { "type": "integer" },
+        "areaTag": { "type": "string", "maxLength": 120 },
+        "commercialChannel": { "type": "string", "maxLength": 60 },
+        "hasPriceConflict": { "type": "boolean" },
         "operationalClassification": { "type": "string", "enum": ["ESTOQUE_PROPRIO", "SOB_ENCOMENDA", "REPRESENTACAO", "TERCEIRO"] },
         "stockInitialized": { "type": "boolean" },
         "physicalStock": { "type": "integer" },
@@ -136,6 +141,12 @@
       "properties": {
         "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "costPriceCents": { "type": "integer" },
+        "transferBps": { "type": "integer" },
+        "arrivalCostCents": { "type": "integer" },
+        "markupBps": { "type": "integer" },
+        "simplesBps": { "type": "integer" },
+        "beforeTaxValueCents": { "type": "integer" },
+        "pricingAuditNote": { "type": "string", "maxLength": 300 },
         "lastPurchaseDoc": { "type": "string", "maxLength": 80 },
         "internalMarginNotes": { "type": "string", "maxLength": 300 },
         "isDemo": { "type": "boolean" },
@@ -242,6 +253,7 @@
         "discountCents": { "type": "integer" },
         "lineTotalCents": { "type": "integer" },
         "reservedQty": { "type": "integer" },
+        "deliveredQuantity": { "type": "integer" },
         "fulfillmentStatus": { "type": "string", "enum": ["PENDENTE", "RESERVADO", "AGUARDANDO_COMPRA", "ENCAMINHADO_REPRESENTADA", "ENCAMINHADO_TERCEIRO", "FATURADO", "ENTREGUE", "CANCELADO"] },
         "supplierName": { "type": "string", "maxLength": 140 },
         "isDemo": { "type": "boolean" },
@@ -314,7 +326,7 @@
       "description": "Immutable security and operational audit trail entry.",
       "type": "object",
       "properties": {
-        "module": { "type": "string", "enum": ["AUTENTICACAO", "USUARIOS", "PRODUTOS", "ESTOQUE", "CLIENTES", "PEDIDOS", "FATURAMENTO", "IMPORTACAO", "CONFIGURACAO"] },
+        "module": { "type": "string", "enum": ["AUTENTICACAO", "USUARIOS", "PRODUTOS", "ESTOQUE", "CLIENTES", "PEDIDOS", "FATURAMENTO", "FINANCEIRO", "IMPORTACAO", "CONFIGURACAO"] },
         "action": { "type": "string", "minLength": 2, "maxLength": 100 },
         "entityType": { "type": "string", "minLength": 2, "maxLength": 60 },
         "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -338,6 +350,11 @@
       "type": "object",
       "properties": {
         "companyName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "legalName": { "type": "string", "maxLength": 160 },
+        "cnpj": { "type": "string", "maxLength": 24 },
+        "stateRegistration": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 160 },
+        "cep": { "type": "string", "maxLength": 16 },
         "tradeRepresentationNotes": { "type": "string", "maxLength": 500 },
         "phone": { "type": "string", "maxLength": 32 },
         "address": { "type": "string", "maxLength": 240 },
@@ -346,6 +363,9 @@
         "requireFiscalDocForBilling": { "type": "boolean" },
         "defaultMaxSellerDiscountBps": { "type": "integer" },
         "defaultPaymentTerms": { "type": "array" },
+        "annualSalesGoalCents": { "type": "integer" },
+        "monthlySalesGoalCents": { "type": "integer" },
+        "quarterlySalesGoalCents": { "type": "integer" },
         "updatedByName": { "type": "string", "maxLength": 120 },
         "authorizedEmails": { "type": "array" },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -382,6 +402,143 @@
         "currentStepId", "currentStepIndex", "totalSteps", "startedCount",
         "isDemo", "authorizedEmails", "createdByUid", "startedAtIso",
         "completedAtIso", "dismissedAtIso", "createdAt", "updatedAt"
+      ]
+    },
+    "FinancialEntry": {
+      "title": "FinancialEntry",
+      "description": "Accounts receivable, accounts payable, overdue boletos, and realized revenues/expenses.",
+      "type": "object",
+      "properties": {
+        "entryType": { "type": "string", "enum": ["RECEITA_REALIZADA", "RECEITA_PREVISTA", "DESPESA", "ATRASADO"] },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "counterpartyName": { "type": "string", "maxLength": 160 },
+        "paymentMethod": { "type": "string", "enum": ["BOLETO", "PIX", "DEPOSITO", "DINHEIRO", "CHEQUE", "CARTAO", "DELAVAL", "CRV_LAGOA"] },
+        "amountCents": { "type": "integer" },
+        "budgetCents": { "type": "integer" },
+        "dueDateIso": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "paidDateIso": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["PENDENTE", "PAGO", "ATRASADO", "CANCELADO"] },
+        "responsibleName": { "type": "string", "maxLength": 120 },
+        "bankAccountId": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "referenceDoc": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryType", "category", "description", "counterpartyName", "paymentMethod", "amountCents", "budgetCents", "dueDateIso", "paidDateIso", "status", "responsibleName", "bankAccountId", "orderId", "referenceDoc", "notes", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Corporate bank account balance snapshot for cash flow projection.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "bankName": { "type": "string", "maxLength": 80 },
+        "accountNumber": { "type": "string", "maxLength": 40 },
+        "balanceCents": { "type": "integer" },
+        "referenceDateIso": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "bankName", "accountNumber", "balanceCents", "referenceDateIso", "active", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "SalesTarget": {
+      "title": "SalesTarget",
+      "description": "Annual, quarterly, and monthly sales goals and commercial commission policy.",
+      "type": "object",
+      "properties": {
+        "scope": { "type": "string", "enum": ["GLOBAL", "CATEGORIA", "VENDEDOR", "CANAL"] },
+        "targetKey": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "periodLabel": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "annualGoalCents": { "type": "integer" },
+        "quarterlyGoalCents": { "type": "integer" },
+        "monthlyGoalCents": { "type": "integer" },
+        "commissionRateBps": { "type": "integer" },
+        "technicalServiceRateBps": { "type": "integer" },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["scope", "targetKey", "periodLabel", "annualGoalCents", "quarterlyGoalCents", "monthlyGoalCents", "commissionRateBps", "technicalServiceRateBps", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "OrderDelivery": {
+      "title": "OrderDelivery",
+      "description": "Immutable partial delivery dispatch record after invoice issuance (INSERVICE model).",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "orderItemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "productName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "quantityDelivered": { "type": "integer" },
+        "deliveredAtIso": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "carrierOrReceiver": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "orderNumber", "orderItemId", "productId", "productCode", "productName", "quantityDelivered", "deliveredAtIso", "carrierOrReceiver", "notes", "actorUid", "actorName", "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "StockRequest": {
+      "title": "StockRequest",
+      "description": "Pending WhatsApp audio intake stock movement or replenishment request awaiting explicit Administrator approval before any stock mutation.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["PENDENTE_APROVACAO", "APROVADA", "REJEITADA"] },
+        "validationStatus": { "type": "string", "enum": ["READY_FOR_REVIEW", "NEEDS_DISAMBIGUATION"] },
+        "operation": { "type": "string", "enum": ["ENTRADA", "SAIDA", "TRANSFERENCIA", "AJUSTE", "NECESSIDADE_COMPRA", "INDEFINIDA"] },
+        "senderPhoneMasked": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "senderStaffId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "senderEmail": { "type": "string", "maxLength": 160 },
+        "senderRole": { "type": "string", "enum": ["ADMINISTRADOR", "VENDEDOR", "ESTOQUISTA", "FATURAMENTO"] },
+        "transcription": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "productQuery": { "type": "string", "maxLength": 240 },
+        "matchedProductId": { "type": "string", "maxLength": 128 },
+        "matchedProductCode": { "type": "string", "maxLength": 60 },
+        "matchedProductName": { "type": "string", "maxLength": 160 },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 800 },
+        "ambiguitiesSummary": { "type": "string", "maxLength": 1000 },
+        "reviewNotes": { "type": "string", "maxLength": 500 },
+        "reviewedByEmail": { "type": "string", "maxLength": 160 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "linkedMovementId": { "type": "string", "maxLength": 128 },
+        "directStockMutationAttempted": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "messageId", "provider", "status", "validationStatus", "operation",
+        "senderPhoneMasked", "senderStaffId", "senderName", "senderEmail", "senderRole",
+        "transcription", "productQuery", "matchedProductId", "matchedProductCode", "matchedProductName",
+        "quantity", "unit", "notes", "ambiguitiesSummary", "reviewNotes",
+        "reviewedByEmail", "reviewedByName", "linkedMovementId", "directStockMutationAttempted",
+        "isDemo", "authorizedEmails", "createdByUid", "createdAt", "updatedAt"
       ]
     }
   },
@@ -430,9 +587,29 @@
       "schema": { "$ref": "#/entities/OrderHistoryEntry" },
       "description": "Order status transition audit trail."
     },
+    "/order_deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/OrderDelivery" },
+      "description": "Partial delivery dispatch log after invoice issuance."
+    },
     "/stock_movements/{movementId}": {
       "schema": { "$ref": "#/entities/StockMovement" },
       "description": "Immutable inventory ledger of receipts, exits, reservations, transfers, and adjustments."
+    },
+    "/stock_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/StockRequest" },
+      "description": "Pending WhatsApp voice-note stock requests requiring explicit Administrator approval before affecting stock."
+    },
+    "/financial_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/FinancialEntry" },
+      "description": "Accounts receivable, payable, overdue items, and realized revenue/expense ledger."
+    },
+    "/bank_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Corporate bank accounts and liquidity balance tracking."
+    },
+    "/sales_targets/{targetId}": {
+      "schema": { "$ref": "#/entities/SalesTarget" },
+      "description": "Category, seller, and channel sales targets and commission rules."
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

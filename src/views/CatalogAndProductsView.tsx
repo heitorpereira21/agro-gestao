@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
@@ -29,6 +29,7 @@ import {
   OperationalClassification,
   Product,
 } from '../domain/types';
+import { MEDIA_ASSETS, resolveProductImageSrc } from '../lib/mediaAssets';
 import { centsToDecimalInput, formatCurrency } from '../lib/utils';
 import { exportProductsWorkbook } from '../services/exportService';
 import { saveProductWithCost } from '../services/firestoreService';
@@ -40,19 +41,19 @@ const PRESET_PRODUCT_IMAGES = [
   },
   {
     label: 'Conjunto Ordenha / Teteiras',
-    url: '/src/assets/images/prod_milking_liner_1793033013793.jpg',
+    url: MEDIA_ASSETS.prodMilkingLiner,
   },
   {
     label: 'Tanque Resfriador / Equipamento Inox',
-    url: '/src/assets/images/prod_cooling_tank_1793033015296.jpg',
+    url: MEDIA_ASSETS.prodCoolingTank,
   },
   {
     label: 'Bombonas Higiene / Detergentes',
-    url: '/src/assets/images/prod_hygiene_drum_1793033015857.jpg',
+    url: MEDIA_ASSETS.prodHygieneDrum,
   },
   {
     label: 'Botijão Criogênico / Genética',
-    url: '/src/assets/images/prod_cryogenic_tank_1793033017445.jpg',
+    url: MEDIA_ASSETS.prodCryogenicTank,
   },
 ];
 
@@ -68,7 +69,10 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
   const {
     session,
     products,
+    loadingInactiveProducts,
+    ensureInactiveProductsLoaded,
     productCostsMap,
+    ensureProductCostsLoaded,
     suppliers,
     staffDirectory,
   } = useApp();
@@ -76,7 +80,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
   const [search, setSearch] = useState('');
   const [classificationFilter, setClassificationFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-  const [showInactive, setShowInactive] = useState(mode === 'admin-products');
+  const [showInactive, setShowInactive] = useState(false);
   const [viewLayout, setViewLayout] = useState<'grid' | 'table'>(
     mode === 'catalog' ? 'grid' : 'table'
   );
@@ -87,11 +91,9 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [saving, setSaving] = useState(false);
 
-  if (!session) return null;
-
-  const canManage = hasPermission(session.activeRole, 'MANAGE_PRODUCTS');
-  const showCost = canViewCostPrice(session.activeRole);
-  const canCreateOrder = hasPermission(session.activeRole, 'CREATE_ORDER');
+  const canManage = session ? hasPermission(session.activeRole, 'MANAGE_PRODUCTS') : false;
+  const showCost = session ? canViewCostPrice(session.activeRole) : false;
+  const canCreateOrder = session ? hasPermission(session.activeRole, 'CREATE_ORDER') : false;
 
   const categories = useMemo(
     () => Array.from(new Set(products.map((p) => p.category).filter(Boolean))).sort(),
@@ -129,6 +131,17 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
     (currentPage - 1) * pageSize,
     currentPage * pageSize
   );
+  const paginatedIdsKey = paginatedProducts.map((p) => p.id).join(',');
+
+  useEffect(() => {
+    if (!session || !showCost || !paginatedIdsKey) return;
+    void ensureProductCostsLoaded(paginatedIdsKey.split(','));
+  }, [session, showCost, paginatedIdsKey, ensureProductCostsLoaded]);
+
+  useEffect(() => {
+    if (!session || !showInactive) return;
+    void ensureInactiveProductsLoaded();
+  }, [session, showInactive, ensureInactiveProductsLoaded]);
 
   const form = useForm<ProductFormValues>({
     resolver: zodResolver(productFormSchema) as never,
@@ -154,6 +167,16 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
       active: true,
     },
   });
+
+  useEffect(() => {
+    if (!session || !modalOpen || !editingProduct || !showCost) return;
+    const loadedCost = productCostsMap.get(editingProduct.id);
+    if (loadedCost && form.getValues('costPriceInput') === '0,00' && loadedCost.costPriceCents > 0) {
+      form.setValue('costPriceInput', centsToDecimalInput(loadedCost.costPriceCents));
+    }
+  }, [session, modalOpen, editingProduct, showCost, productCostsMap, form]);
+
+  if (!session) return null;
 
   const openNewProductModal = () => {
     setEditingProduct(null);
@@ -184,6 +207,9 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
   const openEditProductModal = (prod: Product) => {
     setEditingProduct(prod);
     const costDoc = productCostsMap.get(prod.id);
+    if (showCost && !costDoc) {
+      void ensureProductCostsLoaded([prod.id]);
+    }
     form.reset({
       internalCode: prod.internalCode,
       sku: prod.sku,
@@ -193,7 +219,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
       brand: prod.brand,
       unit: prod.unit,
       barcode: prod.barcode,
-      imageUrl: prod.imageUrl,
+      imageUrl: resolveProductImageSrc(prod.imageUrl),
       salePriceInput: centsToDecimalInput(prod.salePriceCents),
       costPriceInput: centsToDecimalInput(costDoc?.costPriceCents ?? 0),
       operationalClassification: prod.operationalClassification,
@@ -212,7 +238,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
     setSaving(true);
     try {
       const selectedSup = suppliers.find((s) => s.id === values.supplierId);
-      await saveProductWithCost({
+      const savedId = await saveProductWithCost({
         session,
         rawValues: {
           ...values,
@@ -221,6 +247,9 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
         existingProduct: editingProduct,
         staffDirectory,
       });
+      if (showCost) {
+        void ensureProductCostsLoaded([savedId], true);
+      }
       toast.success(
         editingProduct
           ? 'Produto atualizado com sucesso.'
@@ -237,7 +266,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
   const renderAvailabilitySummary = (p: Product) => {
     if (p.operationalClassification === OperationalClassification.REPRESENTACAO) {
       return (
-        <span className="text-xs text-sky-800 font-medium">
+        <span className="text-xs text-[#103E70] font-medium">
           Faturamento e estoque pela Representada
         </span>
       );
@@ -267,10 +296,10 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
       <span
         className={`text-xs font-mono font-semibold tabular-nums ${
           p.availableStock === 0
-            ? 'text-red-700'
+            ? 'text-[#92141A]'
             : p.availableStock < p.minStock
               ? 'text-amber-700'
-              : 'text-emerald-800'
+              : 'text-emerald-700'
         }`}
       >
         Disponível: {p.availableStock} {p.unit}
@@ -313,7 +342,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
       </div>
 
       {/* Search & Filter Toolbar */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+      <div className="rounded-xl border border-[#DCE4EE] bg-white p-4 space-y-3 shadow-xs">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-5 relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -376,10 +405,10 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
               type="button"
               onClick={() => setViewLayout('grid')}
               aria-label="Visualização em cartões"
-              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer ${
+              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
                 viewLayout === 'grid'
-                  ? 'border-[#14532d] bg-[#ecfdf5] text-[#14532d]'
-                  : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                  ? 'border-[#103E70] bg-[#EFF4FA] text-[#103E70]'
+                  : 'border-[#DCE4EE] text-slate-500 hover:bg-[#F6F8FB]'
               }`}
             >
               <LayoutGrid className="w-4 h-4" />
@@ -388,10 +417,10 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
               type="button"
               onClick={() => setViewLayout('table')}
               aria-label="Visualização em tabela"
-              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer ${
+              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
                 viewLayout === 'table'
-                  ? 'border-[#14532d] bg-[#ecfdf5] text-[#14532d]'
-                  : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                  ? 'border-[#103E70] bg-[#EFF4FA] text-[#103E70]'
+                  : 'border-[#DCE4EE] text-slate-500 hover:bg-[#F6F8FB]'
               }`}
             >
               <List className="w-4 h-4" />
@@ -407,9 +436,11 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
                 type="checkbox"
                 checked={showInactive}
                 onChange={(e) => setShowInactive(e.target.checked)}
-                className="rounded border-slate-300 text-[#14532d] focus:ring-[#14532d]"
+                className="rounded border-slate-300 text-[#103E70] focus:ring-[#103E70]"
               />
-              Exibir produtos inativos
+              {loadingInactiveProducts
+                ? 'Carregando produtos inativos...'
+                : 'Exibir produtos inativos (aguardando preço)'}
             </label>
           </div>
         )}
@@ -418,6 +449,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
       {/* Product Listing */}
       {paginatedProducts.length === 0 ? (
         <EmptyState
+          showBrandMark
           title="Nenhum produto localizado"
           description="Ajuste os filtros de busca ou cadastre novos produtos no catálogo comercial da Agro Real."
           actionLabel={canManage ? 'Cadastrar Primeiro Produto' : undefined}
@@ -435,7 +467,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
             return (
               <div
                 key={prod.id}
-                className="rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col justify-between"
+                className="rounded-xl border border-[#DCE4EE] bg-white overflow-hidden flex flex-col justify-between shadow-xs hover:border-[#C8DAEE] transition-colors"
               >
                 <div>
                   <ProductThumbnail
@@ -468,9 +500,9 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="px-4 py-3.5 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between gap-2">
+                <div className="px-4 py-3.5 border-t border-[#DCE4EE] bg-[#F6F8FB] flex items-center justify-between gap-2">
                   <div>
-                    <p className="text-base font-bold text-slate-900 font-mono tabular-nums">
+                    <p className="text-base font-bold text-[#0A223D] font-mono tabular-nums">
                       {formatCurrency(prod.salePriceCents)}
                       <span className="text-xs font-normal text-slate-500"> /{prod.unit}</span>
                     </p>
@@ -511,11 +543,11 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
           })}
         </div>
       ) : (
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="rounded-xl border border-[#DCE4EE] bg-white overflow-hidden shadow-xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                <tr className="border-b border-[#DCE4EE] bg-[#F0F4F9] text-xs font-semibold text-slate-600">
                   <th className="py-3 px-4">Código / SKU</th>
                   <th className="py-3 px-4">Produto / Marca</th>
                   <th className="py-3 px-4">Classificação</th>
@@ -525,7 +557,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
                   <th className="py-3 px-4 text-right">Ações</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-[#EFF4FA] text-sm">
                 {paginatedProducts.map((prod) => {
                   const costDoc = productCostsMap.get(prod.id);
                   const canAdd =
@@ -533,7 +565,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
                     (prod.operationalClassification !== OperationalClassification.ESTOQUE_PROPRIO ||
                       (prod.stockInitialized && prod.availableStock > 0));
                   return (
-                    <tr key={prod.id} className="hover:bg-slate-50/80">
+                    <tr key={prod.id} className="hover:bg-[#F6F8FB]">
                       <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">
                         <p className="font-semibold text-slate-900">{prod.internalCode}</p>
                         <p className="text-slate-500">{prod.sku}</p>
@@ -767,6 +799,15 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
                     {img.label}
                   </option>
                 ))}
+                {editingProduct &&
+                  resolveProductImageSrc(editingProduct.imageUrl) !== '' &&
+                  !PRESET_PRODUCT_IMAGES.some(
+                    (img) => img.url === resolveProductImageSrc(editingProduct.imageUrl)
+                  ) && (
+                    <option value={resolveProductImageSrc(editingProduct.imageUrl)}>
+                      Imagem atual do cadastro
+                    </option>
+                  )}
               </Select>
             </div>
           </div>
@@ -796,12 +837,12 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-3 border-t border-slate-200">
+          <div className="flex items-center justify-between pt-3 border-t border-[#DCE4EE]">
             <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 {...form.register('active')}
-                className="rounded border-slate-300 text-[#14532d]"
+                className="rounded border-slate-300 text-[#103E70] focus:ring-[#103E70]"
               />
               Produto ativo para venda no catálogo
             </label>
