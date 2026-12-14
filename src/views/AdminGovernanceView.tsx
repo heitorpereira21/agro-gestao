@@ -186,6 +186,8 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
         region: 'Juiz de Fora e Região — MG',
         maxDiscountPercent: Number((settings.defaultMaxSellerDiscountBps / 100).toFixed(1)),
         active: true,
+        whatsappPhoneE164: '',
+        whatsappEnabled: false,
       });
       setStaffModalOpen(true);
     };
@@ -201,6 +203,8 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
         region: member.region,
         maxDiscountPercent: Number((member.maxDiscountBps / 100).toFixed(1)),
         active: member.active,
+        whatsappPhoneE164: member.whatsappPhoneE164 ?? '',
+        whatsappEnabled: Boolean(member.whatsappEnabled),
       });
       setStaffModalOpen(true);
     };
@@ -410,6 +414,39 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
                   Telefone / WhatsApp
                 </label>
                 <Input {...staffForm.register('phone')} placeholder="(32) 99900-0000" />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  WhatsApp (E.164) *
+                </label>
+                <Input
+                  {...staffForm.register('whatsappPhoneE164')}
+                  placeholder="+55 32 99900-0000"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Número internacional com código do país, ex: +5532999000000. Somente números cadastrados podem enviar solicitações de estoque.
+                </p>
+                {staffForm.formState.errors.whatsappPhoneE164 && (
+                  <p className="text-xs text-red-600 mt-1">
+                    {staffForm.formState.errors.whatsappPhoneE164.message}
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Habilitar WhatsApp
+                </label>
+                <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    {...staffForm.register('whatsappEnabled')}
+                    className="rounded border-slate-300 text-[#103E70] focus:ring-[#103E70]"
+                  />
+                  Permitir solicitações de estoque por WhatsApp
+                </label>
               </div>
             </div>
 

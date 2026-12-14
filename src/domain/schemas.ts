@@ -90,6 +90,8 @@ export const staffFormSchema = z.object({
   region: z.string().trim().max(100).default('Juiz de Fora e Região'),
   maxDiscountPercent: z.coerce.number().min(0).max(50).default(8),
   active: z.boolean().default(true),
+  whatsappPhoneE164: z.string().trim().max(32).optional().default(''),
+  whatsappEnabled: z.boolean().default(false),
 });
 
 export type StaffFormValues = z.infer<typeof staffFormSchema>;
