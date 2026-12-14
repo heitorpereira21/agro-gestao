@@ -36,6 +36,7 @@ export interface WhatsAppStockRequestRecord {
   id: string;
   messageId: string;
   provider: string;
+  channel?: 'AUDIO' | 'TEXT';
   status: WhatsAppRequestStatus;
   validationStatus: WhatsAppValidationStatus;
   operation: WhatsAppOperationType;
@@ -68,6 +69,8 @@ export interface WhatsAppStockRequestRecord {
     }>;
     quantity: number | null;
     unit: string | null;
+    customerQuery?: string | null;
+    unitPriceCents?: number | null;
     notes: string;
     ambiguities: string[];
     validationStatus: WhatsAppValidationStatus;

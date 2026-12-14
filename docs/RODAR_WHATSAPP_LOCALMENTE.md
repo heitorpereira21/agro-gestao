@@ -30,19 +30,30 @@ Este guia explica como rodar o **Agro Real Gestão** localmente para desenvolver
    | Variável | Obrigatória para subir? | Descrição e Dicas Locais |
    |---|---|---|
    | `WHATSAPP_SERVER_PORT` | Opcional | Porta local do servidor unificado (Express + Vite). **Atenção:** `.env.example` traz `3001`; se preferir manter `http://localhost:3000`, altere para `3000`. (`PORT` tem prioridade se estiver definida no ambiente). |
-   | `WHATSAPP_PROVIDER` | Sim (tem padrão) | Nome do adaptador ativo (padrão: `hmac-webhook`). |
-   | `WHATSAPP_WEBHOOK_SECRET` | Para testar webhook | Segredo usado para validar a assinatura HMAC-SHA256 do `POST /api/webhooks/whatsapp`. Para testes locais, pode usar qualquer string forte (ex.: `segredo-dev-local-123`). |
-   | `WHATSAPP_API_BASE_URL` | Só c/ provedor real | URL base da API do provedor (ex.: Evolution API ou WhatsApp Cloud API) para download autenticado de mídias. |
-   | `WHATSAPP_API_TOKEN` | Só c/ provedor real | Token Bearer enviado apenas quando o download de mídia aponta para o host de `WHATSAPP_API_BASE_URL`. |
-   | `WHATSAPP_ALLOWED_MEDIA_HOSTS` | Só c/ download por URL | Lista separada por vírgula de domínios permitidos para baixar áudios externos (proteção anti-SSRF). Não é necessária se o webhook enviar áudio em `base64`. |
+   | `WHATSAPP_PROVIDER` | Sim (tem padrão) | Nome do adaptador ativo. Padrão: `waha` (WAHA WhatsApp HTTP API). Use outro valor para adaptadores HMAC genéricos. |
+   | `WAHA_BASE_URL` | Necessário p/ WAHA | URL base da instância WAHA (ex.: `http://localhost:3000` ou `http://waha:3000` no Docker). |
+   | `WAHA_SESSION_NAME` | Opcional | Nome da sessão WAHA (padrão: `default`). |
+   | `WAHA_API_KEY` | Opcional | Chave de API do WAHA, quando exigida pela instância. |
+   | `WAHA_WEBHOOK_PUBLIC_URL` | Necessário p/ webhook real | URL pública do webhook (ex.: `https://seu-dominio.com/api/webhooks/whatsapp`), registrada na sessão WAHA. |
+   | `WAHA_WEBHOOK_SECRET` | Necessário p/ webhook real | Segredo para validar a assinatura HMAC-SHA512/SHA256 do webhook WAHA (`X-Webhook-Hmac`). |
+   | `WAHA_WEBHOOK_CUSTOM_HEADER_NAME` | Opcional | Cabeçalho customizado com o segredo, quando usado. |
+   | `WAHA_RECONNECT_ATTEMPTS` | Opcional | Tentativas de reconexão/envio (padrão: 3). |
+   | `WAHA_REQUEST_TIMEOUT_MS` | Opcional | Timeout das chamadas à API WAHA (padrão: 15000 ms). |
+   | `WHATSAPP_API_BASE_URL` / `WHATSAPP_API_TOKEN` / `WHATSAPP_ALLOWED_MEDIA_HOSTS` | Provedores genéricos | Compatibilidade com adaptadores HMAC genéricos (ex.: Evolution API). `ALLOWED_MEDIA_HOSTS` é a lista anti-SSRF de domínios para download de áudios. |
+   | `WHATSAPP_WEBHOOK_SECRET` | Para testar webhook | Segredo HMAC-SHA256 do `POST /api/webhooks/whatsapp` (adaptadores genéricos). |
+   | `WHATSAPP_REPLY_ENABLED` | Opcional | Ativa respostas curtas automáticas ao vendedor pelo WhatsApp (padrão: `false`). |
+   | `WHATSAPP_REPLY_ON_RECEIVE` / `WHATSAPP_REPLY_ON_DECISION` | Opcional | Envia confirmação ao receber a solicitação e notificação após decisão do admin (padrão: `true`). |
    | `TRANSCRIPTION_API_URL` | Só c/ transcrição real | Endpoint compatível com OpenAI `/audio/transcriptions` (ex.: `https://api.openai.com/v1/audio/transcriptions` ou Groq Whisper). |
    | `TRANSCRIPTION_API_KEY` | Só c/ transcrição real | Chave da API de transcrição de áudio. |
    | `TRANSCRIPTION_MODEL` | Opcional | Padrão: `whisper-1`. |
-   | `OPENROUTER_API_KEY` | Só c/ extração real | Chave da API do OpenRouter para estruturar produto, quantidade, unidade e operação. |
-   | `OPENROUTER_BASE_URL` | Opcional | Padrão: `https://openrouter.ai/api/v1`. |
-   | `OPENROUTER_MODEL` | Opcional | Padrão: `google/gemini-2.5-flash`. |
-   | `STOCK_REQUESTS_STORE_PATH` | Opcional | Caminho do repositório JSON local (padrão: `server/data/stock-requests.json`). |
+   | `GEMINI_API_KEY` / `GEMINI_TRANSCRIPTION_MODEL` | Alternativa | Usa o Gemini para transcrição quando `TRANSCRIPTION_PROVIDER=gemini`. |
+   | `OPENROUTER_API_KEY` | Só c/ extração real | Chave da API do OpenRouter para interpretar intenção (produto, quantidade, unidade, operação, cliente). |
+   | `OPENROUTER_BASE_URL` / `OPENROUTER_MODEL` | Opcional | Padrões: `https://openrouter.ai/api/v1` e `google/gemini-2.5-flash`. Modelo configurável por variável de ambiente. |
+   | `MAX_AUDIO_BYTES` / `MAX_AUDIO_DURATION_SECONDS` | Opcional | Limites de tamanho (padrão 10 MB) e duração (padrão 300 s) de áudio. |
+   | `MAX_TEXT_LENGTH` / `PROCESSING_TIMEOUT_MS` | Opcional | Limite de texto (padrão 2000 chars) e tempo de processamento (padrão 120 s). |
+   | `STOCK_REQUESTS_STORE_PATH` | Opcional | Caminho do repositório JSON local de propostas (padrão: `server/data/stock-requests.json`). |
    | `ADMIN_ALLOWED_EMAILS` | Recomendado | Lista separada por vírgula de e-mails autorizados como administrador no bootstrap (padrão: `hpff999@gmail.com`). |
+   | `ALLOW_ADMIN_SELF_APPROVAL` | Opcional | Permite que um administrador aprove sua própria solicitação WhatsApp (padrão: `false`). |
 
 > **Segurança:** nunca adicione prefixo `VITE_` nas chaves de WhatsApp, transcrição ou OpenRouter, e nunca faça commit do arquivo `.env`.
 
@@ -63,6 +74,19 @@ Esse comando executa `tsx server/index.ts`, que inicia **um único servidor** co
 Para conferir se o backend está no ar:
 ```bash
 curl http://localhost:3001/api/health
+```
+
+### Rotina de diagnóstico do WhatsApp
+
+O endpoint `GET /api/whatsapp/diagnostics` (somente administrador autenticado) reporta:
+
+- disponibilidade da API do provedor e estado da sessão WAHA (`WORKING`, `SESSION_NOT_FOUND`, `UNREACHABLE`, etc.);
+- telefone conectado (máscado) e se o webhook público está registrado na sessão;
+- último evento recebido, última falha de processamento e contadores por status (pendentes, aprovadas, rejeitadas, falhas, não identificados).
+
+```bash
+curl -H "Authorization: Bearer <ID_TOKEN_DO_ADMIN>" \
+  http://localhost:3001/api/whatsapp/diagnostics
 ```
 
 ---

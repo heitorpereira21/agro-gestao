@@ -1,11 +1,15 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { maskE164Phone } from '../utils/phone';
 import {
   AuthorizedStaffRef,
   CatalogProductRef,
+  MessageChannelKind,
   PendingStockRequest,
   ServerAuditEntry,
   StockRequestStatus,
+  UnknownSenderRecord,
 } from '../types/whatsappAudio';
 import {
   CreatePendingRequestResult,
@@ -20,6 +24,7 @@ interface PersistedStoreShape {
   products: CatalogProductRef[];
   requests: PendingStockRequest[];
   audits: ServerAuditEntry[];
+  unknownSenders: UnknownSenderRecord[];
 }
 
 export function normalizePhoneDigits(raw: string): string {
@@ -58,6 +63,10 @@ export class FileStockRequestRepository implements StockRequestRepository {
         operation: r.operation ?? r.extractedData.operation,
       })),
       audits: initialSeed.audits ?? [],
+      unknownSenders: (initialSeed.unknownSenders ?? []).map((u) => ({
+        ...u,
+        occurrences: u.occurrences ?? 1,
+      })),
     };
     if (!this.filePath) {
       this.loaded = true;
@@ -79,6 +88,12 @@ export class FileStockRequestRepository implements StockRequestRepository {
             }))
           : [],
         audits: Array.isArray(parsed.audits) ? parsed.audits : [],
+        unknownSenders: Array.isArray(parsed.unknownSenders)
+          ? parsed.unknownSenders.map((u) => ({
+              ...u,
+              occurrences: typeof u.occurrences === 'number' ? u.occurrences : 1,
+            }))
+          : [],
       };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
@@ -312,4 +327,48 @@ export class FileStockRequestRepository implements StockRequestRepository {
     await this.ensureLoaded();
     return this.state.audits.slice(0, limit);
   }
+
+  public async recordUnknownSender(input: {
+    messageId: string;
+    senderPhoneE164: string;
+    channel: MessageChannelKind;
+    previewText: string;
+  }): Promise<UnknownSenderRecord> {
+    return this.runSerialized(async () => {
+      await this.ensureLoaded();
+      const nowIso = new Date().toISOString();
+      const existing = this.state.unknownSenders.find((u) => u.messageId === input.messageId);
+      if (existing) {
+        existing.occurrences += 1;
+        await this.persist();
+        return existing;
+      }
+      const record: UnknownSenderRecord = {
+        id: `unk_${crypto.randomUUID()}`,
+        messageId: input.messageId,
+        provider: 'whatsapp', // será sobrescrito pelo adaptador quando disponível
+        senderPhoneE164: input.senderPhoneE164,
+        senderPhoneMasked: maskE164Phone(input.senderPhoneE164),
+        channel: input.channel,
+        previewText: sanitizePreviewText(input.previewText),
+        receivedAtIso: nowIso,
+        occurrences: 1,
+      };
+      this.state.unknownSenders.unshift(record);
+      if (this.state.unknownSenders.length > 200) {
+        this.state.unknownSenders = this.state.unknownSenders.slice(0, 200);
+      }
+      await this.persist();
+      return record;
+    });
+  }
+
+  public async listUnknownSenders(): Promise<UnknownSenderRecord[]> {
+    await this.ensureLoaded();
+    return [...this.state.unknownSenders];
+  }
+}
+
+function sanitizePreviewText(text: string): string {
+  return String(text ?? '').slice(0, 200);
 }

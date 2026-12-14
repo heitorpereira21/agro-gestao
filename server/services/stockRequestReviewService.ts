@@ -62,6 +62,16 @@ export interface ReviewDecisionResult {
   };
 }
 
+/**
+ * Mapeia a operação extraída da mensagem do WhatsApp para o tipo de movimento
+ * de estoque existente no domínio (src/domain/types.ts).
+ *
+ * VENDA e DEVOLUCAO são mapeadas para movimentos de estoque próprios (saída
+ * autorizada / entrada por recebimento). O fluxo completo de pedido + faturamento
+ * de uma venda continua sendo executado no painel de pedidos (NewOrderMobileView /
+ * OrdersAndBillingView); a integração WhatsApp apenas propõe a movimentação de
+ * estoque, que só é efetivada após aprovação administrativa.
+ */
 function mapOperationToMovementType(
   operation: Exclude<StockRequestOperation, 'INDEFINIDA' | 'NECESSIDADE_COMPRA'>
 ): StockMovementType {
@@ -69,7 +79,10 @@ function mapOperationToMovementType(
     case 'ENTRADA':
       return StockMovementType.ENTRADA_RECEBIMENTO;
     case 'SAIDA':
+    case 'VENDA':
       return StockMovementType.SAIDA_AUTORIZADA;
+    case 'DEVOLUCAO':
+      return StockMovementType.ENTRADA_RECEBIMENTO;
     case 'TRANSFERENCIA':
       return StockMovementType.TRANSFERENCIA_DEPOSITO;
     case 'AJUSTE':
@@ -81,15 +94,18 @@ export class StockRequestReviewService {
   private readonly repository: StockRequestRepository;
   private readonly stockGateway: StockExecutionGateway;
   private readonly logger: SafeLogger;
+  private readonly allowAdminSelfApproval: boolean;
 
   constructor(deps: {
     repository: StockRequestRepository;
     stockGateway: StockExecutionGateway;
     logger: SafeLogger;
+    allowAdminSelfApproval?: boolean;
   }) {
     this.repository = deps.repository;
     this.stockGateway = deps.stockGateway;
     this.logger = deps.logger;
+    this.allowAdminSelfApproval = deps.allowAdminSelfApproval ?? false;
   }
 
   public async reviewRequest(params: {
@@ -176,6 +192,30 @@ export class StockRequestReviewService {
       // ------------------------------------------------------------------
       // APPROVAL PATH: strict server-side re-validation + atomic commit
       // ------------------------------------------------------------------
+      // Um administrador nunca deve aprovar uma proposta que ele próprio originou
+      // (vendedor com WhatsApp cadastrado que também possui login de administrador),
+      // salvo regra de negócio explícita autorizada pelo cliente.
+      if (
+        !this.allowAdminSelfApproval &&
+        current.senderEmail &&
+        current.senderEmail.toLowerCase() === adminUser.email.toLowerCase()
+      ) {
+        const rejectionReason = 'Tentativa de auto-aprovação de própria solicitação WhatsApp.';
+        await this.repository.appendAudit({
+          id: `waud_${crypto.randomUUID()}`,
+          createdAtIso: reviewedAtIso,
+          eventType: 'STOCK_REQUEST_APPROVAL_FAILED',
+          requestId,
+          messageId: current.messageId,
+          actorEmail: adminUser.email,
+          summary: `Auto-aprovação bloqueada para ${adminUser.email} na solicitação ${requestId}.`,
+        });
+        throw new ReviewValidationError(
+          'Um administrador não pode aprovar sua própria solicitação de estoque via WhatsApp.',
+          403
+        );
+      }
+
       try {
         const correction = input.correction ?? {};
         const finalOperation = correction.operation ?? current.extractedData.operation;

@@ -17,6 +17,7 @@ import {
   RequestNotFoundError,
   StockRequestRepository,
 } from './repositories/StockRequestRepository';
+import { WahaDiagnosticsSnapshot } from './types/whatsappAudio';
 import {
   FirestoreRestStockGateway,
   StockExecutionError,
@@ -76,6 +77,10 @@ const referenceSyncSchema = z.object({
     .max(2000),
 });
 
+export interface WhatsAppReplySender {
+  (toPhoneE164: string, text: string): Promise<boolean>;
+}
+
 export interface CreateWhatsAppAudioAppDeps {
   adapter: WhatsAppAdapter;
   intakeService: WhatsAppAudioIntakeService;
@@ -85,6 +90,15 @@ export interface CreateWhatsAppAudioAppDeps {
   verifyIdToken?: VerifyIdTokenFn;
   stockGateway?: StockExecutionGateway;
   reviewService?: StockRequestReviewService;
+  allowAdminSelfApproval?: boolean;
+  /** Envia confirmação curta ao vendedor após decisão administrativa (best-effort). */
+  sendReply?: WhatsAppReplySender;
+  whatsappReplyOnDecision?: boolean;
+  /** Dados expostos na rotina de diagnóstico do WhatsApp. */
+  diagnosticsConfig?: {
+    webhookPublicUrl: string;
+    webhookSecretConfigured: boolean;
+  };
 }
 
 export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Express {
@@ -99,6 +113,7 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
       repository: deps.repository,
       stockGateway,
       logger: deps.logger,
+      allowAdminSelfApproval: deps.allowAdminSelfApproval,
     });
 
   const requireAdmin = createFirebaseAdminAuthMiddleware({
@@ -210,6 +225,81 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
     }
   );
 
+  app.get(
+    '/api/whatsapp/diagnostics',
+    requireAdmin,
+    async (_req: Request, res: Response, next: NextFunction) => {
+      try {
+        const adapterDiag = (await deps.adapter.checkDiagnostics?.()) ?? {
+          apiConfigured: false,
+          apiAvailable: false,
+          sessionName: deps.adapter.providerName,
+          sessionStatus: 'UNKNOWN',
+          webhookConfigured: false,
+        };
+
+        const requests = await deps.repository.listRequests();
+        const audits = await deps.repository.listAudits(200);
+
+        const latestRequest = [...requests].sort(
+          (a, b) =>
+            (b.receivedAtIso ?? '').localeCompare(a.receivedAtIso ?? '')
+        )[0];
+
+        const failureEventTypes = new Set([
+          'TRANSCRIPTION_FAILED',
+          'EXTRACTION_FAILED',
+          'AUDIO_VALIDATION_FAILED',
+          'STOCK_REQUEST_APPROVAL_FAILED',
+          'WEBHOOK_AUTH_REJECTED',
+          'SENDER_UNAUTHORIZED',
+        ]);
+        const failures = audits.filter((a) => failureEventTypes.has(a.eventType));
+        const lastFailure = failures[0];
+
+        const diagnostic: WahaDiagnosticsSnapshot = {
+          checkedAtIso: new Date().toISOString(),
+          provider: deps.adapter.providerName,
+          apiConfigured: Boolean(adapterDiag.apiConfigured),
+          apiAvailable: Boolean(adapterDiag.apiAvailable),
+          sessionName: adapterDiag.sessionName ?? deps.adapter.providerName,
+          sessionStatus: adapterDiag.sessionStatus ?? 'UNKNOWN',
+          connectedPhoneMasked: adapterDiag.connectedPhoneMasked,
+          webhookConfigured: Boolean(adapterDiag.webhookConfigured),
+          webhookPublicUrl: deps.diagnosticsConfig?.webhookPublicUrl ?? '',
+          webhookSecretConfigured: Boolean(
+            deps.diagnosticsConfig?.webhookSecretConfigured
+          ),
+          lastEventReceivedAtIso: latestRequest?.receivedAtIso ?? null,
+          lastEventType: latestRequest?.channel ?? null,
+          lastSessionStatusAtIso: null,
+          lastFailureAtIso: lastFailure?.createdAtIso ?? null,
+          lastFailureReason: lastFailure?.summary ?? null,
+          metrics: {
+            totalReceived: requests.length,
+            pending: requests.filter((r) => r.status === 'PENDENTE_APROVACAO').length,
+            needsClarification: requests.filter(
+              (r) => r.validationStatus === 'NEEDS_DISAMBIGUATION'
+            ).length,
+            approved: requests.filter((r) => r.status === 'APROVADA').length,
+            rejected: requests.filter((r) => r.status === 'REJEITADA').length,
+            failed: requests.filter((r) => r.status === 'FAILED').length,
+            processing: requests.filter(
+              (r) => r.status === 'PROCESSING' || r.status === 'RECEIVED'
+            ).length,
+            unknownSenders: audits.filter(
+              (a) => a.eventType === 'SENDER_UNAUTHORIZED'
+            ).length,
+          },
+        };
+
+        res.status(200).json(diagnostic);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   app.post(
     '/api/whatsapp/reference-sync',
     requireAdmin,
@@ -270,6 +360,38 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
           adminUser: req.adminUser!,
           input: parsed.data,
         });
+
+        // Notificação opcional ao vendedor após decisão administrativa (best-effort;
+        // falha no envio não desfaz a aprovação/rejeição registrada).
+        if (deps.sendReply && deps.whatsappReplyOnDecision) {
+          try {
+            const current = await deps.repository.findRequestById(requestId);
+            const targetPhone = current?.senderPhone;
+            if (targetPhone) {
+              const decisionText =
+                parsed.data.decision === 'APROVADA'
+                  ? `Sua solicitação de estoque foi aprovada pelo administrador.${result.stockMutated ? ' O estoque foi atualizado.' : ''}`
+                  : 'Sua solicitação de estoque foi rejeitada pelo administrador. Não houve alteração no estoque.';
+              const sent = await deps.sendReply(targetPhone, decisionText);
+              await deps.repository.appendAudit({
+                id: `waud_${crypto.randomUUID()}`,
+                createdAtIso: new Date().toISOString(),
+                eventType: sent ? 'WHATSAPP_REPLY_SENT' : 'WHATSAPP_REPLY_FAILED',
+                requestId,
+                messageId: current.messageId,
+                actorEmail: req.adminUser?.email,
+                summary: sent
+                  ? 'Notificação de decisão enviada ao vendedor por WhatsApp.'
+                  : 'Falha ao enviar notificação de decisão ao vendedor.',
+              });
+            }
+          } catch (err) {
+            deps.logger.error('whatsapp_reply_on_decision_failed', {
+              requestId,
+              errorName: err instanceof Error ? err.name : 'UnknownError',
+            });
+          }
+        }
 
         res.status(200).json({
           request: result.request,

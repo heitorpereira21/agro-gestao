@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import { Toaster, toast } from 'sonner';
+import { LoginView } from './components/auth/LoginView';
 import { AppShell } from './components/layout/AppShell';
 import { OnboardingTour } from './components/onboarding/OnboardingTour';
 import { BrandLogo } from './components/ui/BrandLogo';
@@ -78,7 +79,7 @@ class AppErrorBoundary extends React.Component<
 }
 
 const WorkspaceRouter: React.FC = () => {
-  const { authReady, session, authError, dataError, signOut, orderItems } = useApp();
+  const { authReady, firebaseUser, session, authError, dataError, signOut, orderItems } = useApp();
 
   const [activeSection, setActiveSection] = useState<AppSection>('dashboard');
   const [selectedClientId, setSelectedClientId] = useState<string>('');
@@ -98,6 +99,10 @@ const WorkspaceRouter: React.FC = () => {
         </div>
       </div>
     );
+  }
+
+  if (!firebaseUser) {
+    return <LoginView />;
   }
 
   if (!session) {

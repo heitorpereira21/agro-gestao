@@ -10,8 +10,13 @@ import {
 } from '../repositories/FileStockRequestRepository';
 import { StockRequestRepository } from '../repositories/StockRequestRepository';
 import {
+  AuthorizedStaffRef,
   IntakeExecutionResult,
+  NormalizedWebhookAudioMessage,
+  NormalizedWebhookTextMessage,
   PendingStockRequest,
+  ValidatedStockExtraction,
+  WhatsAppReplySender,
 } from '../types/whatsappAudio';
 import { validateExtractedStockRequest } from './stockRequestValidator';
 
@@ -43,6 +48,9 @@ export interface WhatsAppAudioIntakeDeps {
   extractionProvider: StockExtractionProvider;
   repository: StockRequestRepository;
   logger: SafeLogger;
+  /** Envia confirmação curta ao vendedor após criar a proposta (best-effort, nunca bloqueia o fluxo). */
+  sendReply?: WhatsAppReplySender;
+  replyOnReceive?: boolean;
 }
 
 export class WhatsAppAudioIntakeService {
@@ -51,6 +59,8 @@ export class WhatsAppAudioIntakeService {
   private readonly extractionProvider: StockExtractionProvider;
   private readonly repository: StockRequestRepository;
   private readonly logger: SafeLogger;
+  private readonly sendReply?: WhatsAppReplySender;
+  private readonly replyOnReceive: boolean;
   private readonly inFlightByMessageId = new Map<string, Promise<IntakeExecutionResult>>();
 
   constructor(deps: WhatsAppAudioIntakeDeps) {
@@ -59,6 +69,8 @@ export class WhatsAppAudioIntakeService {
     this.extractionProvider = deps.extractionProvider;
     this.repository = deps.repository;
     this.logger = deps.logger;
+    this.sendReply = deps.sendReply;
+    this.replyOnReceive = deps.replyOnReceive ?? false;
   }
 
   public async handleWebhook(input: {
@@ -93,6 +105,19 @@ export class WhatsAppAudioIntakeService {
       };
     }
 
+    if (parsed.kind === 'SESSION_STATUS') {
+      this.logger.info('whatsapp_session_status', {
+        provider: this.adapter.providerName,
+        session: parsed.sessionName,
+        status: parsed.status,
+      });
+      return {
+        outcome: 'IGNORED',
+        httpStatus: 200,
+        reason: `Status de sessão WAHA: ${parsed.status}`,
+      };
+    }
+
     const message = parsed.message;
     const maskedPhone = maskPhoneNumber(message.senderPhone);
 
@@ -118,24 +143,10 @@ export class WhatsAppAudioIntakeService {
   }
 
   private async processSingleMessage(
-    message: {
-      provider: string;
-      messageId: string;
-      senderPhone: string;
-      senderDisplayName?: string;
-      receivedAtIso: string;
-      audio: {
-        mediaUrl?: string;
-        base64Data?: string;
-        mimeType: string;
-        fileSizeBytes?: number;
-        sha256?: string;
-      };
-      rawEventType: string;
-    },
+    message: NormalizedWebhookTextMessage | NormalizedWebhookAudioMessage,
     maskedPhone: string
   ): Promise<IntakeExecutionResult> {
-    // 1. Check idempotency BEFORE downloading audio or calling external AI models
+    // 1. Check idempotency BEFORE downloading media or calling external AI models
     const duplicate = await this.repository.findRequestByMessageId(message.messageId);
     if (duplicate) {
       await this.repository.appendAudit({
@@ -158,69 +169,299 @@ export class WhatsAppAudioIntakeService {
       };
     }
 
-    // 2. Verify active authorized sender against staff_directory before processing media
+    // 2. Verify active authorized sender against staff_directory before processing media/AI
     const staffMember = await this.repository.findStaffByPhone(
       normalizePhoneDigits(message.senderPhone)
     );
     if (!staffMember || !staffMember.active || !AUTHORIZED_WHATSAPP_ROLES.has(staffMember.role)) {
+      try {
+        await this.repository.recordUnknownSender({
+          messageId: message.messageId,
+          senderPhoneE164: message.senderPhone,
+          channel: message.channel ?? 'AUDIO',
+          previewText:
+            message.channel === 'TEXT' ? message.text : `Áudio (${message.audio.mimeType})`,
+        });
+      } catch {
+        // Fila de análise é best-effort; nunca bloqueia a resposta 403 ao remetente.
+      }
       await this.repository.appendAudit({
         id: `waud_${crypto.randomUUID()}`,
         createdAtIso: new Date().toISOString(),
         eventType: 'SENDER_UNAUTHORIZED',
         messageId: message.messageId,
         senderPhoneMasked: maskedPhone,
-        summary: 'Mensagem de áudio bloqueada: remetente não cadastrado, inativo ou sem permissão.',
+        summary:
+          'Mensagem bloqueada: remetente não cadastrado, inativo ou sem permissão operacional.',
       });
       this.logger.warn('whatsapp_sender_unauthorized', {
         messageId: message.messageId,
         senderPhone: message.senderPhone,
+        channel: message.channel,
       });
       throw new UnauthorizedSenderError();
     }
 
-    // 3. Download and validate audio safely
-    let media;
+    const nowIso = new Date().toISOString();
+
+    // 3. Obter texto para interpretação: texto direto ou transcrição de áudio.
+    let transcriptionText: string;
+    let transcriptionProviderName: string;
+    let extractionModel: string;
+    const activeCatalog = await this.repository.listActiveCatalog();
+
+    if (message.channel === 'TEXT') {
+      transcriptionText = message.text;
+      transcriptionProviderName = 'text-direct';
+    } else {
+      // 3a. Baixar e validar áudio com segurança
+      let media;
+      try {
+        media = await this.adapter.fetchAudioBuffer(message);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'Falha ao validar mídia de áudio.';
+        await this.repository.appendAudit({
+          id: `waud_${crypto.randomUUID()}`,
+          createdAtIso: new Date().toISOString(),
+          eventType: 'AUDIO_VALIDATION_FAILED',
+          messageId: message.messageId,
+          senderPhoneMasked: maskedPhone,
+          actorEmail: staffMember.email,
+          summary: `Áudio rejeitado na validação de segurança: ${reason}`,
+        });
+        this.logger.warn('whatsapp_audio_validation_failed', {
+          messageId: message.messageId,
+          reason,
+        });
+        throw err instanceof AudioValidationError
+          ? err
+          : new AudioValidationError(reason, 400);
+      }
+
+      // 3b. Transcrever áudio. Falha aqui gera proposta FAILED com motivo (sem baixar estoque).
+      let transcription;
+      try {
+        transcription = await this.transcriptionProvider.transcribe({
+          audioBuffer: media.buffer,
+          mimeType: media.mimeType,
+          language: 'pt',
+        });
+      } catch (err) {
+        const failureReason = this.formatFailureReason(err, 'transcrição de áudio');
+        await this.repository.appendAudit({
+          id: `waud_${crypto.randomUUID()}`,
+          createdAtIso: new Date().toISOString(),
+          eventType: 'TRANSCRIPTION_FAILED',
+          messageId: message.messageId,
+          senderPhoneMasked: maskedPhone,
+          actorEmail: staffMember.email,
+          summary: `Falha na transcrição de áudio: ${failureReason}`,
+        });
+        this.logger.warn('whatsapp_transcription_failed', {
+          messageId: message.messageId,
+          reason: failureReason,
+        });
+        return this.persistFailedRequest({
+          message,
+          staffMember,
+          maskedPhone,
+          nowIso,
+          failureReason,
+          transcriptionText: '',
+          transcriptionProviderName: 'unavailable',
+          extractionModel: 'unavailable',
+        });
+      }
+      transcriptionText = transcription.text;
+      transcriptionProviderName = transcription.provider;
+    }
+
+    // 4. Interpretar intenção com IA (texto ou transcrição). Nunca altera estoque diretamente.
+    let extraction;
     try {
-      media = await this.adapter.fetchAudioBuffer(message);
+      extraction = await this.extractionProvider.extract({
+        transcription: transcriptionText,
+        catalogSummary: activeCatalog,
+      });
+      extractionModel = extraction.model;
     } catch (err) {
-      const reason = err instanceof Error ? err.message : 'Falha ao validar mídia de áudio.';
+      const failureReason = this.formatFailureReason(err, 'interpretação por IA');
       await this.repository.appendAudit({
         id: `waud_${crypto.randomUUID()}`,
         createdAtIso: new Date().toISOString(),
-        eventType: 'AUDIO_VALIDATION_FAILED',
+        eventType: 'EXTRACTION_FAILED',
         messageId: message.messageId,
         senderPhoneMasked: maskedPhone,
         actorEmail: staffMember.email,
-        summary: `Áudio rejeitado na validação de segurança: ${reason}`,
+        summary: `Falha na interpretação de texto via IA: ${failureReason}`,
       });
-      this.logger.warn('whatsapp_audio_validation_failed', {
+      this.logger.warn('whatsapp_extraction_failed', {
         messageId: message.messageId,
-        reason,
+        reason: failureReason,
       });
-      throw err instanceof AudioValidationError
-        ? err
-        : new AudioValidationError(reason, 400);
+      return this.persistFailedRequest({
+        message,
+        staffMember,
+        maskedPhone,
+        nowIso,
+        failureReason,
+        transcriptionText,
+        transcriptionProviderName,
+        extractionModel: 'unavailable',
+      });
     }
-
-    // 4. Transcribe audio and extract structured intent (never mutates stock directly)
-    const transcription = await this.transcriptionProvider.transcribe({
-      audioBuffer: media.buffer,
-      mimeType: media.mimeType,
-      language: 'pt',
-    });
-
-    const activeCatalog = await this.repository.listActiveCatalog();
-    const extraction = await this.extractionProvider.extract({
-      transcription: transcription.text,
-      catalogSummary: activeCatalog,
-    });
 
     const validatedExtraction = validateExtractedStockRequest(
       extraction.payload,
       activeCatalog
     );
 
-    const nowIso = new Date().toISOString();
+    // 5. Persistir proposta pendente (estoque somente é alterado após aprovação administrativa)
+    return this.persistPendingRequest({
+      message,
+      staffMember,
+      maskedPhone,
+      nowIso,
+      transcriptionText,
+      transcriptionProviderName,
+      extractionModel,
+      validatedExtraction,
+    });
+  }
+
+  private formatFailureReason(err: unknown, stage: string): string {
+    if (err instanceof Error) {
+      if (err.name === 'TranscriptionUpstreamError' || err.name === 'ExtractionUpstreamError') {
+        return `${stage} indisponível: ${err.message}`;
+      }
+      return `${stage} falhou: ${err.message}`;
+    }
+    return `${stage} falhou com erro desconhecido.`;
+  }
+
+  private buildReceiveReplyText(validatedExtraction: ValidatedStockExtraction): string {
+    const operationLabels: Record<string, string> = {
+      ENTRADA: 'entrada no estoque',
+      SAIDA: 'saída de estoque',
+      VENDA: 'venda',
+      DEVOLUCAO: 'devolução',
+      TRANSFERENCIA: 'transferência entre depósitos',
+      AJUSTE: 'ajuste de inventário',
+      NECESSIDADE_COMPRA: 'necessidade de compra',
+      INDEFINIDA: 'movimentação de estoque',
+    };
+    const op =
+      operationLabels[validatedExtraction.operation] ?? 'movimentação de estoque';
+    const product =
+      validatedExtraction.matchedProduct?.name ??
+      validatedExtraction.productQuery ??
+      'o produto informado';
+    const qty =
+      validatedExtraction.quantity !== null && validatedExtraction.unit
+        ? ` ${validatedExtraction.quantity} ${validatedExtraction.unit}`
+        : '';
+    const needsAttention =
+      validatedExtraction.validationStatus === 'NEEDS_DISAMBIGUATION' ||
+      validatedExtraction.ambiguities.length > 0;
+    let text = `Recebi sua solicitação de ${op}${qty} de ${product}. Ela foi encaminhada para aprovação do administrador.`;
+    if (needsAttention) {
+      text += ' Alguns dados precisarão de conferência manual antes da confirmação.';
+    }
+    return text.slice(0, 300);
+  }
+
+  private async persistFailedRequest(params: {
+    message: NormalizedWebhookTextMessage | NormalizedWebhookAudioMessage;
+    staffMember: AuthorizedStaffRef;
+    maskedPhone: string;
+    nowIso: string;
+    failureReason: string;
+    transcriptionText: string;
+    transcriptionProviderName: string;
+    extractionModel: string;
+  }): Promise<IntakeExecutionResult> {
+    const { message, staffMember, maskedPhone, nowIso, failureReason } = params;
+    const failedRequest: PendingStockRequest = {
+      id: `req_${crypto.randomUUID()}`,
+      messageId: message.messageId,
+      provider: message.provider,
+      status: 'FAILED',
+      validationStatus: 'NEEDS_DISAMBIGUATION',
+      operation: 'INDEFINIDA',
+      senderPhone: normalizePhoneDigits(message.senderPhone),
+      senderStaffId: staffMember.id,
+      senderName: staffMember.name,
+      senderEmail: staffMember.email,
+      senderRole: staffMember.role,
+      receivedAtIso: message.receivedAtIso,
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+      transcription: params.transcriptionText,
+      transcriptionProvider: params.transcriptionProviderName,
+      extractionModel: params.extractionModel,
+      extractedData: {
+        operation: 'INDEFINIDA',
+        productQuery: '',
+        matchedProduct: null,
+        candidateProducts: [],
+        customerQuery: undefined,
+        matchedClient: null,
+        candidateClients: [],
+        quantity: null,
+        unit: null,
+        unitPriceCents: null,
+        notes: '',
+        ambiguities: [failureReason],
+        validationStatus: 'NEEDS_DISAMBIGUATION',
+        aiConfidence: 0,
+      },
+      ambiguities: [failureReason],
+      failureReason,
+      reviewNotes: '',
+      syncedToFirestore: false,
+      directStockMutationAttempted: false,
+    };
+
+    const persisted = await this.repository.createPendingRequestAtomic(failedRequest);
+    const record = persisted.created ? persisted.record : failedRequest;
+
+    if (persisted.created) {
+      await this.repository.appendAudit({
+        id: `waud_${crypto.randomUUID()}`,
+        createdAtIso: nowIso,
+        eventType: 'STOCK_REQUEST_CREATED',
+        messageId: message.messageId,
+        senderPhoneMasked: maskedPhone,
+        actorEmail: staffMember.email,
+        summary: `Solicitação ${record.id} criada com falha de processamento: ${failureReason}.`,
+      });
+    }
+
+    this.logger.info('whatsapp_stock_request_failed', {
+      requestId: record.id,
+      messageId: message.messageId,
+      reason: failureReason,
+    });
+
+    return {
+      outcome: 'CREATED',
+      httpStatus: 202,
+      messageId: message.messageId,
+      request: record,
+    };
+  }
+
+  private async persistPendingRequest(params: {
+    message: NormalizedWebhookTextMessage | NormalizedWebhookAudioMessage;
+    staffMember: AuthorizedStaffRef;
+    maskedPhone: string;
+    nowIso: string;
+    transcriptionText: string;
+    transcriptionProviderName: string;
+    extractionModel: string;
+    validatedExtraction: ValidatedStockExtraction;
+  }): Promise<IntakeExecutionResult> {
+    const { message, staffMember, maskedPhone, nowIso, validatedExtraction } = params;
     const pendingRequest: PendingStockRequest = {
       id: `req_${crypto.randomUUID()}`,
       messageId: message.messageId,
@@ -236,9 +477,9 @@ export class WhatsAppAudioIntakeService {
       receivedAtIso: message.receivedAtIso,
       createdAtIso: nowIso,
       updatedAtIso: nowIso,
-      transcription: transcription.text,
-      transcriptionProvider: transcription.provider,
-      extractionModel: extraction.model,
+      transcription: params.transcriptionText,
+      transcriptionProvider: params.transcriptionProviderName,
+      extractionModel: params.extractionModel,
       extractedData: validatedExtraction,
       ambiguities: validatedExtraction.ambiguities,
       reviewNotes: '',
@@ -246,7 +487,7 @@ export class WhatsAppAudioIntakeService {
       directStockMutationAttempted: false,
     };
 
-    // 5. Persist atomically with messageId idempotency guard
+    // 5. Persistir atomicamente com guarda de idempotência por messageId
     const persisted = await this.repository.createPendingRequestAtomic(pendingRequest);
     if (!persisted.created) {
       return {
@@ -257,6 +498,8 @@ export class WhatsAppAudioIntakeService {
       };
     }
 
+    const record = persisted.record;
+
     await this.repository.appendAudit({
       id: `waud_${crypto.randomUUID()}`,
       createdAtIso: nowIso,
@@ -264,21 +507,48 @@ export class WhatsAppAudioIntakeService {
       messageId: message.messageId,
       senderPhoneMasked: maskedPhone,
       actorEmail: staffMember.email,
-      summary: `Solicitação pendente ${persisted.record.id} criada (${validatedExtraction.operation}, status ${validatedExtraction.validationStatus}).`,
+      summary: `Solicitação pendente ${record.id} criada (${validatedExtraction.operation}, status ${validatedExtraction.validationStatus}).`,
     });
 
     this.logger.info('whatsapp_stock_request_created', {
-      requestId: persisted.record.id,
+      requestId: record.id,
       messageId: message.messageId,
       validationStatus: validatedExtraction.validationStatus,
       operation: validatedExtraction.operation,
+      channel: message.channel,
     });
+
+    // 6. Resposta curta ao vendedor (best-effort; falha no envio não desfaz a proposta)
+    if (this.replyOnReceive && this.sendReply) {
+      try {
+        const sent = await this.sendReply(
+          normalizePhoneDigits(message.senderPhone),
+          this.buildReceiveReplyText(validatedExtraction)
+        );
+        await this.repository.appendAudit({
+          id: `waud_${crypto.randomUUID()}`,
+          createdAtIso: new Date().toISOString(),
+          eventType: sent ? 'WHATSAPP_REPLY_SENT' : 'WHATSAPP_REPLY_FAILED',
+          messageId: message.messageId,
+          senderPhoneMasked: maskedPhone,
+          actorEmail: staffMember.email,
+          summary: sent
+            ? 'Confirmação de recebimento enviada ao vendedor por WhatsApp.'
+            : 'Falha ao enviar confirmação de recebimento ao vendedor.',
+        });
+      } catch (err) {
+        this.logger.warn('whatsapp_reply_send_failed', {
+          messageId: message.messageId,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
 
     return {
       outcome: 'CREATED',
       httpStatus: 202,
       messageId: message.messageId,
-      request: persisted.record,
+      request: record,
     };
   }
 }

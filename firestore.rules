@@ -7,7 +7,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Phase 3: Hardened Global Primitives & Temporary Open Demo Mode Gate
+    // Phase 3: Hardened Global Primitives (Zero-Trust: Verified Auth Required)
     // =========================================================================
     function isSignedIn() {
       return request.auth != null;
@@ -17,15 +17,8 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    // Temporary open demonstration workspace gate (when login screen is disabled for demo).
-    // Strictly enforces UID 'demo_admin_agroreal' on writes and schema/invariant checks on all ops.
-    function isDemoWorkspaceRequest() {
-      return request.auth == null;
-    }
-
     function isValidActorUid(uid) {
-      return (isVerifiedUser() && uid == request.auth.uid) ||
-        (isDemoWorkspaceRequest() && uid == 'demo_admin_agroreal');
+      return isVerifiedUser() && uid == request.auth.uid;
     }
 
     function isValidId(id) {
@@ -54,10 +47,6 @@ service cloud.firestore {
       );
     }
 
-    function hasDemoOrAdminPrivilege() {
-      return isAdmin() || isDemoWorkspaceRequest();
-    }
-
     function hasActiveUserDoc() {
       return isVerifiedUser() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -70,15 +59,15 @@ service cloud.firestore {
     }
 
     function isSeller() {
-      return hasDemoOrAdminPrivilege() || hasRole('VENDEDOR');
+      return isAdmin() || hasRole('VENDEDOR');
     }
 
     function isStockist() {
-      return hasDemoOrAdminPrivilege() || hasRole('ESTOQUISTA');
+      return isAdmin() || hasRole('ESTOQUISTA');
     }
 
     function isBilling() {
-      return hasDemoOrAdminPrivilege() || hasRole('FATURAMENTO');
+      return isAdmin() || hasRole('FATURAMENTO');
     }
 
     function isValidEmailArray(arr) {
@@ -95,9 +84,6 @@ service cloud.firestore {
 
     function isAuthorizedReader(docData) {
       return isBootstrappedAdmin() || (
-        isDemoWorkspaceRequest() &&
-        'hpff999@gmail.com' in docData.authorizedEmails
-      ) || (
         isVerifiedUser() &&
         request.auth.token.email in docData.authorizedEmails
       );
@@ -158,14 +144,16 @@ service cloud.firestore {
           'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'staffCode', 'name', 'email', 'phone', 'role', 'region',
-          'maxDiscountBps', 'linkedUid', 'active', 'isDemo',
+          'staffCode', 'name', 'email', 'phone', 'whatsappPhoneE164', 'whatsappEnabled',
+          'role', 'region', 'maxDiscountBps', 'linkedUid', 'active', 'isDemo',
           'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.staffCode is string && data.staffCode.size() >= 2 && data.staffCode.size() <= 32 &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
         data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
         data.phone is string && data.phone.size() <= 32 &&
+        (!('whatsappPhoneE164' in data) || (data.whatsappPhoneE164 is string && data.whatsappPhoneE164.size() <= 32)) &&
+        (!('whatsappEnabled' in data) || data.whatsappEnabled is bool) &&
         data.role in ['ADMINISTRADOR', 'VENDEDOR', 'ESTOQUISTA', 'FATURAMENTO'] &&
         data.region is string && data.region.size() <= 100 &&
         data.maxDiscountBps is int && data.maxDiscountBps >= 0 && data.maxDiscountBps <= 5000 &&
@@ -526,7 +514,7 @@ service cloud.firestore {
           'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.module in [
-          'AUTENTICACAO', 'USUARIOS', 'PRODUTOS', 'ESTOQUE',
+          'AUTENTICACAO', 'USUARIOS', 'PRODUTOS', 'ESTOQUE', 'WHATSAPP',
           'CLIENTES', 'PEDIDOS', 'FATURAMENTO', 'FINANCEIRO', 'IMPORTACAO', 'CONFIGURACAO'
         ] &&
         data.action is string && data.action.size() >= 2 && data.action.size() <= 100 &&
@@ -741,24 +729,27 @@ service cloud.firestore {
           'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'messageId', 'provider', 'status', 'validationStatus', 'operation',
-          'senderPhoneMasked', 'senderStaffId', 'senderName', 'senderEmail', 'senderRole',
-          'transcription', 'productQuery', 'matchedProductId', 'matchedProductCode', 'matchedProductName',
-          'quantity', 'unit', 'notes', 'ambiguitiesSummary', 'reviewNotes',
-          'reviewedByEmail', 'reviewedByName', 'linkedMovementId', 'directStockMutationAttempted',
+          'messageId', 'provider', 'sessionName', 'correlationId', 'channel',
+          'status', 'validationStatus', 'operation',
+          'senderPhoneE164', 'senderPhoneMasked', 'senderStaffId', 'senderName', 'senderEmail', 'senderRole',
+          'originalText', 'transcription', 'productQuery', 'matchedProductId', 'matchedProductCode', 'matchedProductName',
+          'clientQuery', 'matchedClientId', 'matchedClientName', 'unitPriceCents',
+          'quantity', 'unit', 'notes', 'ambiguitiesSummary', 'failureReason', 'reviewNotes',
+          'reviewedByUid', 'reviewedByEmail', 'reviewedByName', 'reviewedAtIso',
+          'linkedMovementId', 'linkedOrderId', 'linkedAuditId', 'directStockMutationAttempted',
           'isDemo', 'authorizedEmails', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.messageId is string && data.messageId.size() >= 1 && data.messageId.size() <= 160 &&
         data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 60 &&
-        data.status in ['PENDENTE_APROVACAO', 'APROVADA', 'REJEITADA'] &&
+        data.status in ['RECEIVED', 'PROCESSING', 'PENDENTE_APROVACAO', 'NEEDS_CLARIFICATION', 'APROVADA', 'REJEITADA', 'FAILED'] &&
         data.validationStatus in ['READY_FOR_REVIEW', 'NEEDS_DISAMBIGUATION'] &&
-        data.operation in ['ENTRADA', 'SAIDA', 'TRANSFERENCIA', 'AJUSTE', 'NECESSIDADE_COMPRA', 'INDEFINIDA'] &&
+        data.operation in ['ENTRADA', 'SAIDA', 'VENDA', 'DEVOLUCAO', 'TRANSFERENCIA', 'AJUSTE', 'NECESSIDADE_COMPRA', 'INDEFINIDA'] &&
         data.senderPhoneMasked is string && data.senderPhoneMasked.size() >= 4 && data.senderPhoneMasked.size() <= 32 &&
         data.senderStaffId is string && data.senderStaffId.size() >= 1 && data.senderStaffId.size() <= 128 &&
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
         data.senderEmail is string && data.senderEmail.size() <= 160 &&
         data.senderRole in ['ADMINISTRADOR', 'VENDEDOR', 'ESTOQUISTA', 'FATURAMENTO'] &&
-        data.transcription is string && data.transcription.size() >= 1 && data.transcription.size() <= 2000 &&
+        data.transcription is string && data.transcription.size() <= 4000 &&
         data.productQuery is string && data.productQuery.size() <= 240 &&
         data.matchedProductId is string && data.matchedProductId.size() <= 128 &&
         data.matchedProductCode is string && data.matchedProductCode.size() <= 60 &&
@@ -869,27 +860,26 @@ service cloud.firestore {
 
     match /staff_directory/{staffId} {
       allow get: if isValidId(staffId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && (isAuthorizedReader(existing()) || (isVerifiedUser() && existing().email == request.auth.token.email)))
       );
       allow list: if isAuthorizedReader(existing()) ||
-        (isDemoWorkspaceRequest() && existing().isDemo == true) ||
         (isVerifiedUser() && existing().email == request.auth.token.email);
       allow create: if isValidId(staffId) &&
         isValidStaffMember(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege();
+        isAdmin();
       allow update: if isValidId(staffId) &&
         isValidStaffMember(incoming()) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (hasDemoOrAdminPrivilege() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'staffCode', 'name', 'email', 'phone', 'role', 'region',
-            'maxDiscountBps', 'linkedUid', 'active', 'authorizedEmails', 'updatedAt'
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'staffCode', 'name', 'email', 'phone', 'whatsappPhoneE164', 'whatsappEnabled',
+            'role', 'region', 'maxDiscountBps', 'linkedUid', 'active', 'authorizedEmails', 'updatedAt'
           ])) ||
           (isVerifiedUser() &&
             existing().email == request.auth.token.email &&
@@ -897,54 +887,54 @@ service cloud.firestore {
             incoming().linkedUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'updatedAt']))
         );
-      allow delete: if isValidId(staffId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(staffId) && isAdmin() && existing().isDemo == true;
     }
 
     match /suppliers/{supplierId} {
       allow get: if isValidId(supplierId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) || (isDemoWorkspaceRequest() && existing().isDemo == true);
+      allow list: if isAuthorizedReader(existing());
       allow create: if isValidId(supplierId) &&
         isValidSupplier(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege();
+        isAdmin();
       allow update: if isValidId(supplierId) &&
         isValidSupplier(incoming()) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege() &&
+        isAdmin() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'code', 'name', 'tradeName', 'cnpj', 'relationshipType',
           'contactName', 'phone', 'email', 'city', 'state', 'notes',
           'active', 'authorizedEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(supplierId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(supplierId) && isAdmin() && existing().isDemo == true;
     }
 
     match /products/{productId} {
       allow get: if isValidId(productId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) || (isDemoWorkspaceRequest() && existing().isDemo == true);
+      allow list: if isAuthorizedReader(existing());
       allow create: if isValidId(productId) &&
         isValidProduct(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege();
+        isAdmin();
       allow update: if isValidId(productId) &&
         isValidProduct(incoming()) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (hasDemoOrAdminPrivilege() && incoming().diff(existing()).affectedKeys().hasOnly([
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'internalCode', 'sku', 'name', 'description', 'category', 'brand',
             'unit', 'barcode', 'imageUrl', 'salePriceCents',
             'priceMatrixCents', 'priceUpdatedTableCents', 'areaTag', 'commercialChannel', 'hasPriceConflict',
@@ -957,21 +947,25 @@ service cloud.firestore {
             'stockInitialized', 'physicalStock', 'secondaryWarehouseStock',
             'reservedStock', 'availableStock', 'updatedAt'
           ])) ||
-          ((isSeller() || isBilling()) &&
+          (isBilling() &&
             existing().operationalClassification == 'ESTOQUE_PROPRIO' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'physicalStock', 'reservedStock', 'availableStock', 'updatedAt'
+            ])) ||
+          (isSeller() &&
+            existing().operationalClassification == 'ESTOQUE_PROPRIO' &&
+            incoming().physicalStock == existing().physicalStock &&
+            incoming().secondaryWarehouseStock == existing().secondaryWarehouseStock &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'physicalStock', 'reservedStock', 'availableStock', 'updatedAt'
             ]))
         );
-      allow delete: if isValidId(productId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(productId) && isAdmin() && existing().isDemo == true;
     }
 
     match /product_costs/{productId} {
-      allow get: if isValidId(productId) && hasDemoOrAdminPrivilege();
-      allow list: if isBootstrappedAdmin() || (
-        isDemoWorkspaceRequest() &&
-        (existing().isDemo == true || existing().createdByUid == 'demo_admin_agroreal')
-      );
+      allow get: if isValidId(productId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
       allow create: if isValidId(productId) &&
         isValidProductCost(incoming()) &&
         incoming().productId == productId &&
@@ -982,46 +976,45 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/products/$(productId)) ||
           existsAfter(/databases/$(database)/documents/products/$(productId))
         ) &&
-        hasDemoOrAdminPrivilege();
+        isAdmin();
       allow update: if isValidId(productId) &&
         isValidProductCost(incoming()) &&
         incoming().productId == existing().productId &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege() &&
+        isAdmin() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'costPriceCents', 'transferBps', 'arrivalCostCents', 'markupBps',
           'simplesBps', 'beforeTaxValueCents', 'pricingAuditNote',
           'lastPurchaseDoc', 'internalMarginNotes', 'updatedAt'
         ]);
-      allow delete: if isValidId(productId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(productId) && isAdmin() && existing().isDemo == true;
     }
 
     match /clients/{clientId} {
       allow get: if isValidId(clientId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && (
           (isVerifiedUser() && existing().sellerEmail == request.auth.token.email) ||
           isAuthorizedReader(existing())
         ))
       );
       allow list: if isAuthorizedReader(existing()) ||
-        (isDemoWorkspaceRequest() && existing().isDemo == true) ||
         (isVerifiedUser() && existing().sellerEmail == request.auth.token.email);
       allow create: if isValidId(clientId) &&
         isValidClient(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (hasDemoOrAdminPrivilege() || (isVerifiedUser() && isSeller() && incoming().sellerEmail == request.auth.token.email));
+        (isAdmin() || (isVerifiedUser() && isSeller() && incoming().sellerEmail == request.auth.token.email));
       allow update: if isValidId(clientId) &&
         isValidClient(incoming()) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (hasDemoOrAdminPrivilege() && incoming().diff(existing()).affectedKeys().hasOnly([
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'code', 'name', 'tradeName', 'documentType', 'documentNumber', 'stateRegistration',
             'contactName', 'phone', 'whatsapp', 'email', 'address', 'city', 'state',
             'commercialInfo', 'allowedPaymentTerms', 'creditLimitCents', 'notes',
@@ -1036,19 +1029,18 @@ service cloud.firestore {
               'contactName', 'phone', 'whatsapp', 'email', 'address', 'city', 'state', 'notes', 'updatedAt'
             ]))
         );
-      allow delete: if isValidId(clientId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(clientId) && isAdmin() && existing().isDemo == true;
     }
 
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && (
           (isVerifiedUser() && existing().sellerEmail == request.auth.token.email) ||
           isAuthorizedReader(existing())
         ))
       );
       allow list: if isAuthorizedReader(existing()) ||
-        (isDemoWorkspaceRequest() && existing().isDemo == true) ||
         (isVerifiedUser() && existing().sellerEmail == request.auth.token.email);
       allow create: if isValidId(orderId) &&
         isValidOrder(incoming()) &&
@@ -1059,7 +1051,7 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/clients/$(incoming().clientId)) ||
           existsAfter(/databases/$(database)/documents/clients/$(incoming().clientId))
         ) &&
-        (hasDemoOrAdminPrivilege() || (isVerifiedUser() && isSeller() && incoming().sellerEmail == request.auth.token.email));
+        (isAdmin() || (isVerifiedUser() && isSeller() && incoming().sellerEmail == request.auth.token.email));
       allow update: if isValidId(orderId) &&
         isValidOrder(incoming()) &&
         incoming().orderNumber == existing().orderNumber &&
@@ -1068,7 +1060,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (hasDemoOrAdminPrivilege() && incoming().diff(existing()).affectedKeys().hasOnly([
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'billingRoute', 'itemCount', 'subtotalCents', 'discountCents',
             'discountReason', 'totalCents', 'paymentTerms', 'notes', 'billingNotes',
             'returnReason', 'fiscalDocNumber', 'fiscalDocKey', 'externalPartnerRef',
@@ -1096,15 +1088,15 @@ service cloud.firestore {
               ]))
           ))
         );
-      allow delete: if isValidId(orderId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(orderId) && isAdmin() && existing().isDemo == true;
     }
 
     match /order_items/{itemId} {
       allow get: if isValidId(itemId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) || (isDemoWorkspaceRequest() && existing().isDemo == true);
+      allow list: if isAuthorizedReader(existing());
       allow create: if isValidId(itemId) &&
         isValidOrderItem(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1127,7 +1119,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (hasDemoOrAdminPrivilege() && incoming().diff(existing()).affectedKeys().hasOnly([
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'quantity', 'discountCents', 'lineTotalCents', 'reservedQty', 'deliveredQuantity',
             'fulfillmentStatus', 'authorizedEmails', 'updatedAt'
           ])) ||
@@ -1150,11 +1142,11 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(itemId) && (
-        (hasDemoOrAdminPrivilege() && existing().isDemo == true) ||
+        (isAdmin() && existing().isDemo == true) ||
         (exists(/databases/$(database)/documents/orders/$(existing().orderId)) &&
           get(/databases/$(database)/documents/orders/$(existing().orderId)).data.status == 'RASCUNHO' &&
           (
-            hasDemoOrAdminPrivilege() ||
+            isAdmin() ||
             (isVerifiedUser() &&
               isSeller() &&
               get(/databases/$(database)/documents/orders/$(existing().orderId)).data.sellerEmail == request.auth.token.email)
@@ -1164,10 +1156,10 @@ service cloud.firestore {
 
     match /order_history/{historyId} {
       allow get: if isValidId(historyId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) || (isDemoWorkspaceRequest() && existing().isDemo == true);
+      allow list: if isAuthorizedReader(existing());
       allow create: if isValidId(historyId) &&
         isValidOrderHistoryEntry(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1178,17 +1170,17 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/orders/$(incoming().orderId)) ||
           existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
         ) &&
-        (hasDemoOrAdminPrivilege() || isSeller() || isStockist() || isBilling());
+        (isAdmin() || isSeller() || isStockist() || isBilling());
       allow update: if false;
-      allow delete: if isValidId(historyId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(historyId) && isAdmin() && existing().isDemo == true;
     }
 
     match /stock_movements/{movementId} {
       allow get: if isValidId(movementId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) || (isDemoWorkspaceRequest() && existing().isDemo == true);
+      allow list: if isAuthorizedReader(existing());
       allow create: if isValidId(movementId) &&
         isValidStockMovement(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1199,14 +1191,19 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/products/$(incoming().productId)) ||
           existsAfter(/databases/$(database)/documents/products/$(incoming().productId))
         ) &&
-        (hasDemoOrAdminPrivilege() || isStockist() || isSeller() || isBilling());
+        (
+          isAdmin() ||
+          isStockist() ||
+          isBilling() ||
+          (isSeller() && incoming().movementType in ['RESERVA_PEDIDO', 'LIBERACAO_RESERVA'])
+        );
       allow update: if false;
-      allow delete: if isValidId(movementId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(movementId) && isAdmin() && existing().isDemo == true;
     }
 
     match /audit_logs/{logId} {
-      allow get: if isValidId(logId) && hasDemoOrAdminPrivilege();
-      allow list: if isAuthorizedReader(existing()) || (isDemoWorkspaceRequest() && existing().isDemo == true);
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isBootstrappedAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(logId) &&
         isValidAuditLog(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1214,16 +1211,15 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(logId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(logId) && isAdmin() && existing().isDemo == true;
     }
 
     match /order_deliveries/{deliveryId} {
       allow get: if isValidId(deliveryId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) ||
-        (isDemoWorkspaceRequest() && (existing().isDemo == true || existing().createdByUid == 'demo_admin_agroreal'));
+      allow list: if isAuthorizedReader(existing());
       allow create: if isValidId(deliveryId) &&
         isValidOrderDelivery(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1234,58 +1230,56 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/orders/$(incoming().orderId)) ||
           existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
         ) &&
-        (hasDemoOrAdminPrivilege() || isBilling() || isStockist());
+        (isAdmin() || isBilling() || isStockist());
       allow update: if false;
-      allow delete: if isValidId(deliveryId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(deliveryId) && isAdmin() && existing().isDemo == true;
     }
 
     match /financial_entries/{entryId} {
       allow get: if isValidId(entryId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) ||
-        (isDemoWorkspaceRequest() && (existing().isDemo == true || existing().createdByUid == 'demo_admin_agroreal'));
+      allow list: if isAuthorizedReader(existing());
       allow create: if isValidId(entryId) &&
         isValidFinancialEntry(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (hasDemoOrAdminPrivilege() || isBilling());
+        (isAdmin() || isBilling());
       allow update: if isValidId(entryId) &&
         isValidFinancialEntry(incoming()) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (hasDemoOrAdminPrivilege() || isBilling()) &&
+        (isAdmin() || isBilling()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'entryType', 'category', 'description', 'counterpartyName', 'paymentMethod',
           'amountCents', 'budgetCents', 'dueDateIso', 'paidDateIso', 'status',
           'responsibleName', 'bankAccountId', 'orderId', 'referenceDoc', 'notes',
           'authorizedEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(entryId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(entryId) && isAdmin() && existing().isDemo == true;
     }
 
     match /bank_accounts/{accountId} {
       allow get: if isValidId(accountId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) ||
-        (isDemoWorkspaceRequest() && (existing().isDemo == true || existing().createdByUid == 'demo_admin_agroreal'));
+      allow list: if isAuthorizedReader(existing());
       allow create: if isValidId(accountId) &&
         isValidBankAccount(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege();
+        isAdmin();
       allow update: if isValidId(accountId) &&
         isValidBankAccount(incoming()) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege() &&
+        isAdmin() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'bankName', 'accountNumber', 'balanceCents', 'referenceDateIso',
           'active', 'authorizedEmails', 'updatedAt'
@@ -1295,23 +1289,22 @@ service cloud.firestore {
 
     match /sales_targets/{targetId} {
       allow get: if isValidId(targetId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) ||
-        (isDemoWorkspaceRequest() && (existing().isDemo == true || existing().createdByUid == 'demo_admin_agroreal'));
+      allow list: if isAuthorizedReader(existing());
       allow create: if isValidId(targetId) &&
         isValidSalesTarget(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege();
+        isAdmin();
       allow update: if isValidId(targetId) &&
         isValidSalesTarget(incoming()) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege() &&
+        isAdmin() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'scope', 'targetKey', 'periodLabel', 'annualGoalCents', 'quarterlyGoalCents',
           'monthlyGoalCents', 'commissionRateBps', 'technicalServiceRateBps',
@@ -1322,7 +1315,7 @@ service cloud.firestore {
 
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
       allow list: if isAuthorizedReader(existing());
@@ -1331,13 +1324,13 @@ service cloud.firestore {
         isValidActorUid(incoming().createdByUid) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege();
+        isAdmin();
       allow update: if isValidId(settingId) &&
         isValidOperationalSettings(incoming()) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        hasDemoOrAdminPrivilege() &&
+        isAdmin() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'companyName', 'legalName', 'cnpj', 'stateRegistration', 'email', 'cep',
           'tradeRepresentationNotes', 'phone', 'address',
@@ -1351,14 +1344,13 @@ service cloud.firestore {
 
     match /onboarding_progress/{progressId} {
       allow get: if isValidId(progressId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (isVerifiedUser() && (
           (resource == null && progressId == 'uid_' + request.auth.uid) ||
           (resource != null && existing().ownerUid == request.auth.uid)
         ))
       );
       allow list: if isBootstrappedAdmin() ||
-        (isDemoWorkspaceRequest() && existing().isDemo == true) ||
         (isVerifiedUser() && existing().ownerUid == request.auth.uid);
       allow create: if isValidId(progressId) &&
         isValidOnboardingProgress(incoming()) &&
@@ -1368,7 +1360,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          hasDemoOrAdminPrivilege() ||
+          isAdmin() ||
           (isVerifiedUser() && progressId == 'uid_' + request.auth.uid && incoming().isDemo == false)
         );
       allow update: if isValidId(progressId) &&
@@ -1378,7 +1370,7 @@ service cloud.firestore {
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (hasDemoOrAdminPrivilege() || (isVerifiedUser() && existing().ownerUid == request.auth.uid)) &&
+        (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid)) &&
         (
           isAdmin() ||
           (
@@ -1410,39 +1402,30 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(progressId) && hasDemoOrAdminPrivilege() && existing().isDemo == true;
+      allow delete: if isValidId(progressId) && isAdmin() && existing().isDemo == true;
     }
 
     match /stock_requests/{requestId} {
       allow get: if isValidId(requestId) && (
-        hasDemoOrAdminPrivilege() ||
+        isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing()) ||
-        (isDemoWorkspaceRequest() && existing().isDemo == true);
-      allow create: if isValidId(requestId) &&
-        isValidStockRequest(incoming()) &&
-        isValidActorUid(incoming().createdByUid) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        incoming().status == 'PENDENTE_APROVACAO' &&
-        incoming().directStockMutationAttempted == false &&
-        hasDemoOrAdminPrivilege();
-      allow update: if isValidId(requestId) &&
-        isValidStockRequest(incoming()) &&
-        incoming().messageId == existing().messageId &&
-        incoming().createdByUid == existing().createdByUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().directStockMutationAttempted == false &&
-        existing().status == 'PENDENTE_APROVACAO' &&
-        incoming().status in ['APROVADA', 'REJEITADA'] &&
-        hasDemoOrAdminPrivilege() &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'reviewedByEmail', 'reviewedByName',
-          'reviewNotes', 'linkedMovementId', 'updatedAt'
-        ]);
-      allow delete: if false;
+      allow list: if isBootstrappedAdmin() || isAuthorizedReader(existing());
+      // Browser clients must NEVER create, approve, reject, or mutate WhatsApp proposals directly.
+      // Only the backend (Firebase Admin SDK) writes to stock_requests.
+      allow create, update, delete: if false;
+    }
+
+    match /whatsapp_diagnostics/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow write: if false;
+    }
+
+    match /whatsapp_unknown_senders/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow write: if false;
     }
   }
 }

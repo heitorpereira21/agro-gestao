@@ -228,6 +228,9 @@ export function validateExtractedStockRequest(
   return {
     operation: extracted.operation,
     productQuery: extracted.productQuery,
+    customerQuery: extracted.customerQuery ?? null,
+    matchedClient: null,
+    candidateClients: [],
     matchedProduct: exact
       ? {
           id: exact.id,
@@ -245,6 +248,7 @@ export function validateExtractedStockRequest(
     })),
     quantity: validatedQuantity,
     unit: normalizedUnit ?? (exact ? exact.unit : null),
+    unitPriceCents: extracted.unitPrice ?? null,
     notes: extracted.notes,
     ambiguities: ambiguityList,
     validationStatus,

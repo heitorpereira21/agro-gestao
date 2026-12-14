@@ -5,6 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { OpenRouterExtractionProvider } from './adapters/ai/OpenRouterExtractionProvider';
 import { OpenAiCompatibleTranscriptionProvider } from './adapters/ai/TranscriptionProvider';
 import { HmacWebhookAdapter } from './adapters/whatsapp/HmacWebhookAdapter';
+import { WahaAdapter } from './adapters/whatsapp/WahaAdapter';
+import { WhatsAppAdapter } from './adapters/whatsapp/WhatsAppAdapter';
 import { createWhatsAppAudioApp } from './app';
 import { loadServerEnv } from './config/env';
 import { createSafeLogger } from './config/logger';
@@ -12,18 +14,45 @@ import { FileStockRequestRepository } from './repositories/FileStockRequestRepos
 import { FirestoreRestStockGateway } from './services/firestoreRestGateway';
 import { WhatsAppAudioIntakeService } from './services/whatsappAudioIntakeService';
 
-export function bootstrapWhatsAppServer() {
-  const env = loadServerEnv();
-  const logger = createSafeLogger();
-  const repository = new FileStockRequestRepository(env.stockRequestsStorePath);
-  const adapter = new HmacWebhookAdapter({
+function buildWhatsAppAdapter(
+  env: ReturnType<typeof loadServerEnv>,
+  logger: ReturnType<typeof createSafeLogger>
+): WhatsAppAdapter {
+  const common = {
+    allowedMediaHosts: env.whatsappAllowedMediaHosts,
+    maxAudioBytes: env.maxAudioBytes,
+  };
+
+  if (env.whatsappProvider === 'waha') {
+    return new WahaAdapter({
+      providerName: 'waha',
+      baseUrl: env.wahaBaseUrl,
+      sessionName: env.wahaSessionName,
+      apiKey: env.wahaApiKey,
+      webhookSecret: env.wahaWebhookSecret,
+      webhookPublicUrl: env.wahaWebhookPublicUrl,
+      webhookCustomHeaderName: env.wahaWebhookCustomHeaderName,
+      maxAudioDurationSeconds: env.maxAudioDurationSeconds,
+      requestTimeoutMs: env.wahaRequestTimeoutMs,
+      reconnectAttempts: env.wahaReconnectAttempts,
+      ...common,
+    });
+  }
+
+  return new HmacWebhookAdapter({
     providerName: env.whatsappProvider,
     webhookSecret: env.whatsappWebhookSecret,
     apiBaseUrl: env.whatsappApiBaseUrl,
     apiToken: env.whatsappApiToken,
-    allowedMediaHosts: env.whatsappAllowedMediaHosts,
-    maxAudioBytes: env.maxAudioBytes,
+    ...common,
   });
+}
+
+export function bootstrapWhatsAppServer() {
+  const env = loadServerEnv();
+  const logger = createSafeLogger();
+  const repository = new FileStockRequestRepository(env.stockRequestsStorePath);
+  const adapter = buildWhatsAppAdapter(env, logger);
   const transcriptionProvider = new OpenAiCompatibleTranscriptionProvider({
     apiUrl: env.transcriptionApiUrl,
     apiKey: env.transcriptionApiKey,
@@ -34,12 +63,35 @@ export function bootstrapWhatsAppServer() {
     baseUrl: env.openRouterBaseUrl,
     model: env.openRouterModel,
   });
+
+  const sendReply = async (
+    toPhoneE164: string,
+    text: string
+  ): Promise<boolean> => {
+    if (!env.whatsappReplyEnabled) {
+      return false;
+    }
+    const result = await adapter.sendTextMessage?.({
+      toPhoneE164,
+      text,
+    });
+    if (!result?.sent) {
+      logger.warn('whatsapp_reply_failed', {
+        reason: result?.reason,
+        provider: adapter.providerName,
+      });
+    }
+    return Boolean(result?.sent);
+  };
+
   const intakeService = new WhatsAppAudioIntakeService({
     adapter,
     transcriptionProvider,
     extractionProvider,
     repository,
     logger,
+    sendReply,
+    replyOnReceive: env.whatsappReplyOnReceive,
   });
   const stockGateway = new FirestoreRestStockGateway();
 
@@ -49,7 +101,14 @@ export function bootstrapWhatsAppServer() {
     repository,
     logger,
     allowedAdminEmails: env.adminAllowedEmails,
+    allowAdminSelfApproval: env.allowAdminSelfApproval,
     stockGateway,
+    sendReply,
+    whatsappReplyOnDecision: env.whatsappReplyOnDecision,
+    diagnosticsConfig: {
+      webhookPublicUrl: env.wahaWebhookPublicUrl,
+      webhookSecretConfigured: Boolean(env.whatsappWebhookSecret),
+    },
   });
 
   return { app, env, logger, repository, adapter, intakeService, stockGateway };

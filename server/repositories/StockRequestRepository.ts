@@ -2,9 +2,11 @@ import {
   ApprovedStockValueSnapshot,
   AuthorizedStaffRef,
   CatalogProductRef,
+  MessageChannelKind,
   PendingStockRequest,
   ServerAuditEntry,
   StockRequestStatus,
+  UnknownSenderRecord,
 } from '../types/whatsappAudio';
 
 export interface CreatePendingRequestResult {
@@ -77,4 +79,16 @@ export interface StockRequestRepository {
   ): Promise<T>;
   appendAudit(entry: ServerAuditEntry): Promise<void>;
   listAudits(limit?: number): Promise<ServerAuditEntry[]>;
+  /**
+   * Registra remetentes não cadastrados em uma fila de análise (sem criar proposta
+   * nem tocar no estoque). Idempotente por messageId; incrementa ocorrências em
+   * replays de webhook.
+   */
+  recordUnknownSender(input: {
+    messageId: string;
+    senderPhoneE164: string;
+    channel: MessageChannelKind;
+    previewText: string;
+  }): Promise<UnknownSenderRecord>;
+  listUnknownSenders(): Promise<UnknownSenderRecord[]>;
 }

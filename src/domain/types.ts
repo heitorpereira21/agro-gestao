@@ -58,6 +58,7 @@ export enum AuditModule {
   USUARIOS = 'USUARIOS',
   PRODUTOS = 'PRODUTOS',
   ESTOQUE = 'ESTOQUE',
+  WHATSAPP = 'WHATSAPP',
   CLIENTES = 'CLIENTES',
   PEDIDOS = 'PEDIDOS',
   FATURAMENTO = 'FATURAMENTO',
@@ -106,6 +107,8 @@ export interface StaffMember {
   name: string;
   email: string;
   phone: string;
+  whatsappPhoneE164?: string;
+  whatsappEnabled?: boolean;
   role: UserRole;
   region: string;
   maxDiscountBps: number;

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Lock,
+  MessageCircle,
   Mic,
   RefreshCw,
   ShieldAlert,
@@ -609,6 +610,7 @@ export const WhatsAppStockReviewView: React.FC = () => {
                 ? getDraftValidationIssue(req, draft)
                 : null;
             const isBusy = submittingRequestId === req.id;
+            const isTextMessage = req.channel === 'TEXT';
             const confidencePct = Math.round((req.extractedData.aiConfidence ?? 0) * 100);
 
             return (
@@ -620,7 +622,11 @@ export const WhatsAppStockReviewView: React.FC = () => {
                 <div className="px-5 py-3.5 bg-[#F0F4F9]/80 border-b border-[#DCE4EE] flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-3">
                     <div className="w-8 h-8 rounded-lg bg-[#EFF4FA] border border-[#C8DAEE] text-[#103E70] flex items-center justify-center shrink-0">
-                      <Mic className="w-4 h-4" />
+                      {isTextMessage ? (
+                        <MessageCircle className="w-4 h-4" />
+                      ) : (
+                        <Mic className="w-4 h-4" />
+                      )}
                     </div>
                     <div>
                       <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -673,11 +679,17 @@ export const WhatsAppStockReviewView: React.FC = () => {
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                     <div className="lg:col-span-7 rounded-lg border border-[#DCE4EE] bg-[#F6F8FB] p-4 space-y-2">
                       <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                        Transcrição do Áudio
+                        {isTextMessage ? 'Texto da mensagem' : 'Transcrição do Áudio'}
                       </p>
                       <p className="text-sm text-slate-900 leading-relaxed whitespace-pre-wrap">
                         “{req.transcription}”
                       </p>
+                      {req.extractedData.customerQuery && (
+                        <p className="text-xs text-slate-600 pt-1 border-t border-[#DCE4EE]">
+                          <strong>Cliente mencionado:</strong>{' '}
+                          {req.extractedData.customerQuery}
+                        </p>
+                      )}
                       {req.extractedData.notes && (
                         <p className="text-xs text-slate-600 pt-1 border-t border-[#DCE4EE]">
                           <strong>Observações extraídas:</strong> {req.extractedData.notes}

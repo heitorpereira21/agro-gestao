@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import {
   NormalizedWebhookAudioMessage,
+  NormalizedWebhookTextMessage,
   ParsedWebhookResult,
 } from '../../types/whatsappAudio';
+import { normalizePhoneToE164 } from '../../utils/phone';
 import {
   assertSafeMediaUrl,
   assertValidAudioMimeType,
@@ -14,6 +16,7 @@ import {
   DownloadedAudioMedia,
   WebhookAuthenticityInput,
   WhatsAppAdapter,
+  WhatsAppConnectionDiagnostics,
 } from './WhatsAppAdapter';
 
 export interface HmacWebhookAdapterOptions {
@@ -41,9 +44,7 @@ function getHeaderValue(
 }
 
 function extractPhoneFromJidOrRaw(raw: string): string {
-  const trimmed = raw.trim();
-  const beforeAt = trimmed.includes('@') ? trimmed.split('@')[0] : trimmed;
-  return beforeAt.replace(/[^\d+]/g, '');
+  return normalizePhoneToE164(raw);
 }
 
 /**
@@ -117,44 +118,69 @@ export class HmacWebhookAdapter implements WhatsAppAdapter {
 
     const record = payload as Record<string, unknown>;
 
-    // 1. Generic normalized webhook contract
+    // 1. Generic normalized webhook contract (audio or text)
     if (typeof record.messageId === 'string' && typeof record.from === 'string') {
-      const eventName = typeof record.event === 'string' ? record.event : 'audio.received';
-      const audioObj =
-        record.audio && typeof record.audio === 'object'
-          ? (record.audio as Record<string, unknown>)
-          : null;
-      if (!audioObj) {
-        return { kind: 'IGNORED', reason: `Evento ${eventName} sem bloco de áudio.` };
-      }
-
+      const eventName = typeof record.event === 'string' ? record.event : 'message.received';
       const senderPhone = extractPhoneFromJidOrRaw(record.from);
       if (!senderPhone) {
         return { kind: 'IGNORED', reason: 'Remetente inválido.' };
       }
 
-      const normalized: NormalizedWebhookAudioMessage = {
-        provider: this.providerName,
-        messageId: record.messageId.trim(),
-        senderPhone,
-        senderDisplayName:
-          typeof record.senderName === 'string' ? record.senderName.trim() : undefined,
-        receivedAtIso:
-          typeof record.timestamp === 'string'
-            ? record.timestamp
-            : new Date().toISOString(),
-        audio: {
-          mediaUrl: typeof audioObj.url === 'string' ? audioObj.url.trim() : undefined,
-          base64Data: typeof audioObj.base64 === 'string' ? audioObj.base64.trim() : undefined,
-          mimeType: typeof audioObj.mimeType === 'string' ? audioObj.mimeType : 'audio/ogg',
-          fileSizeBytes:
-            typeof audioObj.sizeBytes === 'number' ? audioObj.sizeBytes : undefined,
-          sha256: typeof audioObj.sha256 === 'string' ? audioObj.sha256 : undefined,
-        },
-        rawEventType: eventName,
-      };
+      const audioObj =
+        record.audio && typeof record.audio === 'object'
+          ? (record.audio as Record<string, unknown>)
+          : null;
+      if (audioObj) {
+        const normalized: NormalizedWebhookAudioMessage = {
+          channel: 'AUDIO',
+          provider: this.providerName,
+          messageId: record.messageId.trim(),
+          senderPhone,
+          senderDisplayName:
+            typeof record.senderName === 'string' ? record.senderName.trim() : undefined,
+          receivedAtIso:
+            typeof record.timestamp === 'string'
+              ? record.timestamp
+              : new Date().toISOString(),
+          audio: {
+            mediaUrl: typeof audioObj.url === 'string' ? audioObj.url.trim() : undefined,
+            base64Data: typeof audioObj.base64 === 'string' ? audioObj.base64.trim() : undefined,
+            mimeType: typeof audioObj.mimeType === 'string' ? audioObj.mimeType : 'audio/ogg',
+            fileSizeBytes:
+              typeof audioObj.sizeBytes === 'number' ? audioObj.sizeBytes : undefined,
+            sha256: typeof audioObj.sha256 === 'string' ? audioObj.sha256 : undefined,
+          },
+          rawEventType: eventName,
+        };
 
-      return { kind: 'AUDIO_MESSAGE', message: normalized };
+        return { kind: 'AUDIO_MESSAGE', message: normalized };
+      }
+
+      const rawText =
+        typeof record.text === 'string'
+          ? record.text.trim()
+          : typeof record.body === 'string'
+            ? record.body.trim()
+            : '';
+      if (rawText) {
+        const textMessage: NormalizedWebhookTextMessage = {
+          channel: 'TEXT',
+          provider: this.providerName,
+          messageId: record.messageId.trim(),
+          senderPhone,
+          senderDisplayName:
+            typeof record.senderName === 'string' ? record.senderName.trim() : undefined,
+          receivedAtIso:
+            typeof record.timestamp === 'string'
+              ? record.timestamp
+              : new Date().toISOString(),
+          text: rawText,
+          rawEventType: eventName,
+        };
+        return { kind: 'TEXT_MESSAGE', message: textMessage };
+      }
+
+      return { kind: 'IGNORED', reason: `Evento ${eventName} sem bloco de áudio ou texto.` };
     }
 
     // 2. Evolution-like webhook contract (`messages.upsert`), only parsed if delivered via webhook
@@ -174,16 +200,8 @@ export class HmacWebhookAdapter implements WhatsAppAdapter {
       }
 
       const remoteJid = typeof key.remoteJid === 'string' ? key.remoteJid : '';
-      if (!remoteJid || remoteJid.endsWith('@g.us')) {
-        return { kind: 'IGNORED', reason: 'Mensagens de grupo ou sem remetente individual ignoradas.' };
-      }
-
-      const audioMsg =
-        msg?.audioMessage && typeof msg.audioMessage === 'object'
-          ? (msg.audioMessage as Record<string, unknown>)
-          : null;
-      if (!audioMsg) {
-        return { kind: 'IGNORED', reason: 'Mensagem recebida não é áudio.' };
+      if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') {
+        return { kind: 'IGNORED', reason: 'Mensagens de grupo, status ou sem remetente individual ignoradas.' };
       }
 
       const msgId = typeof key.id === 'string' ? key.id.trim() : '';
@@ -195,25 +213,58 @@ export class HmacWebhookAdapter implements WhatsAppAdapter {
       const tsSec =
         typeof data.messageTimestamp === 'number' ? data.messageTimestamp : Math.floor(Date.now() / 1000);
 
-      const normalized: NormalizedWebhookAudioMessage = {
-        provider: this.providerName,
-        messageId: msgId,
-        senderPhone,
-        senderDisplayName: typeof data.pushName === 'string' ? data.pushName.trim() : undefined,
-        receivedAtIso: new Date(tsSec * 1000).toISOString(),
-        audio: {
-          mediaUrl: typeof audioMsg.url === 'string' ? audioMsg.url.trim() : undefined,
-          base64Data:
-            typeof audioMsg.base64 === 'string' ? audioMsg.base64.trim() : undefined,
-          mimeType:
-            typeof audioMsg.mimetype === 'string' ? audioMsg.mimetype : 'audio/ogg',
-          fileSizeBytes:
-            typeof audioMsg.fileLength === 'number' ? audioMsg.fileLength : undefined,
-        },
-        rawEventType: 'messages.upsert',
-      };
+      const audioMsg =
+        msg?.audioMessage && typeof msg.audioMessage === 'object'
+          ? (msg.audioMessage as Record<string, unknown>)
+          : null;
+      if (audioMsg) {
+        const normalized: NormalizedWebhookAudioMessage = {
+          channel: 'AUDIO',
+          provider: this.providerName,
+          messageId: msgId,
+          senderPhone,
+          senderDisplayName: typeof data.pushName === 'string' ? data.pushName.trim() : undefined,
+          receivedAtIso: new Date(tsSec * 1000).toISOString(),
+          audio: {
+            mediaUrl: typeof audioMsg.url === 'string' ? audioMsg.url.trim() : undefined,
+            base64Data:
+              typeof audioMsg.base64 === 'string' ? audioMsg.base64.trim() : undefined,
+            mimeType:
+              typeof audioMsg.mimetype === 'string' ? audioMsg.mimetype : 'audio/ogg',
+            fileSizeBytes:
+              typeof audioMsg.fileLength === 'number' ? audioMsg.fileLength : undefined,
+          },
+          rawEventType: 'messages.upsert',
+        };
 
-      return { kind: 'AUDIO_MESSAGE', message: normalized };
+        return { kind: 'AUDIO_MESSAGE', message: normalized };
+      }
+
+      const extendedTextObj =
+        msg?.extendedTextMessage && typeof msg.extendedTextMessage === 'object'
+          ? (msg.extendedTextMessage as Record<string, unknown>)
+          : null;
+      const textBody =
+        typeof msg?.conversation === 'string'
+          ? msg.conversation.trim()
+          : typeof extendedTextObj?.text === 'string'
+            ? extendedTextObj.text.trim()
+            : '';
+      if (textBody) {
+        const textMsg: NormalizedWebhookTextMessage = {
+          channel: 'TEXT',
+          provider: this.providerName,
+          messageId: msgId,
+          senderPhone,
+          senderDisplayName: typeof data.pushName === 'string' ? data.pushName.trim() : undefined,
+          receivedAtIso: new Date(tsSec * 1000).toISOString(),
+          text: textBody,
+          rawEventType: 'messages.upsert',
+        };
+        return { kind: 'TEXT_MESSAGE', message: textMsg };
+      }
+
+      return { kind: 'IGNORED', reason: 'Mensagem recebida não é texto nem áudio.' };
     }
 
     return { kind: 'IGNORED', reason: 'Evento de webhook não corresponde a áudio suportado.' };
@@ -304,6 +355,17 @@ export class HmacWebhookAdapter implements WhatsAppAdapter {
       buffer,
       mimeType: effectiveMime,
       sizeBytes: buffer.byteLength,
+    };
+  }
+
+  public async checkDiagnostics(): Promise<WhatsAppConnectionDiagnostics> {
+    return {
+      apiConfigured: Boolean(this.apiBaseUrlHost),
+      apiAvailable: true,
+      sessionName: this.providerName,
+      sessionStatus: 'WEBHOOK_ONLY',
+      connectedPhoneMasked: undefined,
+      webhookConfigured: false,
     };
   }
 }

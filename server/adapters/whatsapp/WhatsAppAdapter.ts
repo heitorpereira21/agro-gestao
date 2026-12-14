@@ -14,13 +14,38 @@ export interface DownloadedAudioMedia {
   sizeBytes: number;
 }
 
+export interface WhatsAppSendTextInput {
+  toPhoneE164: string;
+  text: string;
+  replyToMessageId?: string;
+}
+
+export interface WhatsAppSendTextResult {
+  sent: boolean;
+  messageId?: string;
+  reason?: string;
+}
+
+export interface WhatsAppConnectionDiagnostics {
+  apiConfigured: boolean;
+  apiAvailable: boolean;
+  sessionName: string;
+  sessionStatus: string;
+  connectedPhoneMasked?: string;
+  webhookConfigured: boolean;
+  errorMessage?: string;
+}
+
 /**
  * Provider-agnostic WhatsApp adapter contract.
- * Keeps provider payload formats, signature headers, and media fetching isolated from business logic.
+ * Keeps provider payload formats, signature headers, media fetching, diagnostics,
+ * and outbound notifications isolated from business logic.
  */
 export interface WhatsAppAdapter {
   readonly providerName: string;
   verifyAuthenticity(input: WebhookAuthenticityInput): boolean;
   parseWebhook(payload: unknown): ParsedWebhookResult;
   fetchAudioBuffer(message: NormalizedWebhookAudioMessage): Promise<DownloadedAudioMedia>;
+  sendTextMessage?(input: WhatsAppSendTextInput): Promise<WhatsAppSendTextResult>;
+  checkDiagnostics?(): Promise<WhatsAppConnectionDiagnostics>;
 }

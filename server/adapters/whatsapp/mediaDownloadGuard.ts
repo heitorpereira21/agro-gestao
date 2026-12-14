@@ -87,6 +87,7 @@ export async function assertSafeMediaUrl(
   rawUrl: string,
   options: {
     allowedHosts?: string[];
+    trustedBaseUrl?: string;
     dnsLookup?: DnsLookupFn;
   } = {}
 ): Promise<URL> {
@@ -97,12 +98,28 @@ export async function assertSafeMediaUrl(
     throw new AudioValidationError('URL de mídia de áudio inválida.', 400);
   }
 
-  if (parsed.protocol !== 'https:') {
-    throw new AudioValidationError('Somente URLs HTTPS são permitidas para download de áudio.', 400);
-  }
-
   if (parsed.username || parsed.password) {
     throw new AudioValidationError('Credenciais embutidas na URL de mídia não são permitidas.', 400);
+  }
+
+  // Allow explicitly configured server-side API base origin (e.g. local/Docker WAHA over http://localhost:3000)
+  // without opening SSRF to any other local or private network target.
+  if (options.trustedBaseUrl) {
+    try {
+      const trusted = new URL(options.trustedBaseUrl);
+      if (
+        (trusted.protocol === 'http:' || trusted.protocol === 'https:') &&
+        parsed.origin === trusted.origin
+      ) {
+        return parsed;
+      }
+    } catch {
+      // Ignore invalid trustedBaseUrl
+    }
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new AudioValidationError('Somente URLs HTTPS são permitidas para download de áudio.', 400);
   }
 
   const hostname = parsed.hostname.toLowerCase();

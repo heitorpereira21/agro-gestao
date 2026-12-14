@@ -8,6 +8,8 @@ export const extractedStockPayloadSchema = z.object({
   operation: z.enum([
     'ENTRADA',
     'SAIDA',
+    'VENDA',
+    'DEVOLUCAO',
     'TRANSFERENCIA',
     'AJUSTE',
     'NECESSIDADE_COMPRA',
@@ -18,8 +20,11 @@ export const extractedStockPayloadSchema = z.object({
   matchedProductCode: z.string().trim().max(60).nullable().default(null),
   quantity: z.number().finite().positive().nullable().default(null),
   unit: z.string().trim().max(24).nullable().default(null),
+  customerQuery: z.string().trim().max(160).nullable().default(null),
+  unitPrice: z.number().finite().nonnegative().nullable().default(null),
   notes: z.string().trim().max(800).default(''),
   ambiguities: z.array(z.string().trim().max(240)).max(10).default([]),
+  missingInformation: z.array(z.string().trim().max(240)).max(10).default([]),
   confidence: z.number().finite().min(0).max(1).default(0.5),
 });
 
@@ -91,10 +96,12 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
     const systemPrompt = [
       'Você extrai intenções de movimentação ou necessidade de estoque a partir de áudio transcrito de vendedores da Agro Real.',
       'REGRAS ESTRITAS:',
-      '1. NUNCA invente produto, quantidade ou unidade. Se algum dado estiver ausente ou incerto, retorne null e descreva o problema em ambiguities.',
+      '1. NUNCA invente produto, quantidade, unidade, cliente ou preço. Se algum dado estiver ausente ou incerto, retorne null e descreva o problema em ambiguities e/ou missingInformation.',
       '2. Se houver mais de um produto possível no catálogo, NÃO escolha aleatoriamente: deixe matchedProductId e matchedProductCode como null e explique em ambiguities.',
-      '3. Responda EXCLUSIVAMENTE com JSON válido no formato:',
-      '{"operation":"ENTRADA|SAIDA|TRANSFERENCIA|AJUSTE|NECESSIDADE_COMPRA|INDEFINIDA","productQuery":"string","matchedProductId":string|null,"matchedProductCode":string|null,"quantity":number|null,"unit":string|null,"notes":"string","ambiguities":["string"],"confidence":number}',
+      '3. Quando um cliente for mencionado, preencha customerQuery com o nome mencionado. Quando houver preço unitário mencionado, preencha unitPrice.',
+      '4. Liste dados ausentes ou ambíguos (ex: quantidade, produto, unidade, cliente) em missingInformation para revisão humana.',
+      '5. Responda EXCLUSIVAMENTE com JSON válido no formato:',
+      '{"operation":"ENTRADA|SAIDA|TRANSFERENCIA|AJUSTE|NECESSIDADE_COMPRA|INDEFINIDA","productQuery":"string","matchedProductId":string|null,"matchedProductCode":string|null,"quantity":number|null,"unit":string|null,"customerQuery":string|null,"unitPrice":number|null,"notes":"string","ambiguities":["string"],"missingInformation":["string"],"confidence":number}',
     ].join('\n');
 
     const userPrompt = [

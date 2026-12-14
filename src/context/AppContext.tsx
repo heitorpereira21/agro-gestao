@@ -136,7 +136,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [isRealAdmin, setIsRealAdmin] = useState(true);
+  const [isRealAdmin, setIsRealAdmin] = useState(false);
   const [simulatedIdentity, setSimulatedIdentity] = useState<SimulatedIdentity | null>(null);
 
   const [authError, setAuthError] = useState<string | null>(null);
@@ -167,7 +167,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [settings, setSettings] = useState<OperationalSettings>(DEFAULT_SETTINGS);
 
-  const isOpenDemoSession = !firebaseUser;
+  const isOpenDemoSession = false;
 
   // Cooldown ticker for authentication rate limiting
   useEffect(() => {
@@ -178,7 +178,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const authCooldownSeconds = Math.max(0, Math.ceil((cooldownUntil - nowTick) / 1000));
 
-  // Track Firebase Auth session (optional while login gate is disabled for demonstration)
+  // Track Firebase Auth session (strictly requires verified authenticated Firebase user)
   useEffect(() => {
     let isMounted = true;
     let resolvedOnce = false;
@@ -200,8 +200,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (!user) {
         setUserProfile(null);
-        // In temporary open demonstration mode (no login), allow full profile switching
-        setIsRealAdmin(true);
+        setIsRealAdmin(false);
+        setSimulatedIdentity(null);
+        setActiveProducts([]);
+        setClients([]);
+        setOrders([]);
+        setOrderItems([]);
+        setOrderHistory([]);
+        setOrderDeliveries([]);
+        setStockMovements([]);
+        setFinancialEntries([]);
+        setBankAccounts([]);
+        setSalesTargets([]);
+        setSuppliers([]);
+        setStaffDirectory([]);
+        setAuditLogs([]);
+        setDataLoading(false);
+        setAuthReady(true);
+        return;
+      }
+
+      if (!user.emailVerified) {
+        setUserProfile(null);
+        setIsRealAdmin(false);
+        setAuthError('Sua conta Google precisa possuir um e-mail verificado para acessar o sistema.');
+        setDataLoading(false);
         setAuthReady(true);
         return;
       }
@@ -271,21 +294,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Real-time Firestore subscriptions (works both in Open Demo Mode and Authenticated Mode)
+  // Real-time Firestore subscriptions (strictly authenticated users only)
   useEffect(() => {
     if (!authReady) return;
-    // If a Google user is signing in, wait until userProfile finishes syncing
-    if (firebaseUser && !userProfile) return;
+    if (!firebaseUser || !firebaseUser.emailVerified || !userProfile) {
+      setDataLoading(false);
+      return;
+    }
 
     let active = true;
     setDataLoading(true);
     setDataError(null);
 
-    const isDemoGuest = !firebaseUser;
-    const effectiveAuthEmail = isDemoGuest
-      ? BOOTSTRAPPED_ADMIN_EMAIL
-      : (firebaseUser.email ?? '').toLowerCase();
-    const isBootstrappedReal = !isDemoGuest && effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+    const effectiveAuthEmail = (firebaseUser.email ?? '').toLowerCase();
+    const isBootstrappedReal = effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+    const isDemoGuest = false;
 
     const reportListenerError = (path: string) => (err: unknown) => {
       if (!active) return;
@@ -722,44 +745,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const session: ActingSession | null = useMemo(() => {
-    if (!authReady) return null;
-
-    // Direct Production Mode without Login
-    if (!firebaseUser) {
-      const primaryAdminStaff = staffDirectory.find(
-        (s) => s.active && !s.isDemo && s.role === UserRole.ADMINISTRADOR
-      );
-
-      const defaultAdminId = primaryAdminStaff?.id ?? 'adm_agroreal_matriz';
-
-      if (simulatedIdentity && simulatedIdentity.staffId !== defaultAdminId) {
-        return {
-          authUid: DEMO_WORKSPACE_UID,
-          authEmail: BOOTSTRAPPED_ADMIN_EMAIL,
-          isRealAdmin: true,
-          activeRole: simulatedIdentity.role,
-          activeName: simulatedIdentity.name,
-          activeEmail: simulatedIdentity.email,
-          activeStaffId: simulatedIdentity.staffId,
-          maxDiscountBps: simulatedIdentity.maxDiscountBps,
-          isSimulatingRole: simulatedIdentity.role !== UserRole.ADMINISTRADOR,
-        };
-      }
-
-      return {
-        authUid: DEMO_WORKSPACE_UID,
-        authEmail: BOOTSTRAPPED_ADMIN_EMAIL,
-        isRealAdmin: true,
-        activeRole: UserRole.ADMINISTRADOR,
-        activeName: primaryAdminStaff?.name ?? 'Administração Agro Real',
-        activeEmail: primaryAdminStaff?.email ?? 'comercial@agroreal.com.br',
-        activeStaffId: defaultAdminId,
-        maxDiscountBps: primaryAdminStaff?.maxDiscountBps ?? 5000,
-        isSimulatingRole: false,
-      };
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified || !userProfile) {
+      return null;
     }
 
-    if (!userProfile) return null;
     const authEmail = (firebaseUser.email ?? '').toLowerCase();
 
     if (isRealAdmin && simulatedIdentity) {
@@ -787,7 +776,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       maxDiscountBps: isRealAdmin ? 5000 : userProfile.maxDiscountBps,
       isSimulatingRole: false,
     };
-  }, [authReady, firebaseUser, userProfile, isRealAdmin, simulatedIdentity, staffDirectory]);
+  }, [authReady, firebaseUser, userProfile, isRealAdmin, simulatedIdentity]);
 
   const products = useMemo(() => {
     if (inactiveProducts.length === 0) return activeProducts;
@@ -801,13 +790,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const ensureInactiveProductsLoaded = useCallback(async (): Promise<Product[]> => {
     if (inactiveProductsLoaded) return inactiveProducts;
-    if (!authReady || loadingInactiveProducts) return inactiveProducts;
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified || loadingInactiveProducts) {
+      return inactiveProducts;
+    }
 
-    const isDemoGuest = !firebaseUser;
-    const effectiveAuthEmail = isDemoGuest
-      ? BOOTSTRAPPED_ADMIN_EMAIL
-      : (firebaseUser.email ?? '').toLowerCase();
-    const isBootstrappedReal = !isDemoGuest && effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+    const effectiveAuthEmail = (firebaseUser.email ?? '').toLowerCase();
+    const isBootstrappedReal = effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
 
     setLoadingInactiveProducts(true);
     try {
@@ -836,13 +824,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const ensureProductCostsLoaded = useCallback(
     async (productIds: string[], forceRefresh = false): Promise<void> => {
-      if (!authReady) return;
-      const isDemoGuest = !firebaseUser;
-      const effectiveAuthEmail = isDemoGuest
-        ? BOOTSTRAPPED_ADMIN_EMAIL
-        : (firebaseUser.email ?? '').toLowerCase();
-      const isBootstrappedReal = !isDemoGuest && effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
-      if (!isBootstrappedReal && !isDemoGuest) return;
+      if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return;
+      const effectiveAuthEmail = (firebaseUser.email ?? '').toLowerCase();
+      const isBootstrappedReal = effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+      if (!isBootstrappedReal && !isRealAdmin) return;
 
       const targets = Array.from(new Set(productIds)).filter(
         (id) => id && (forceRefresh || !requestedCostIdsRef.current.has(id))
