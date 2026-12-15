@@ -1,0 +1,269 @@
+import { describe, expect, it, vi } from 'vitest';
+import { OpenRouterExtractionProvider } from '../adapters/ai/OpenRouterExtractionProvider';
+import { validateExtractedStockRequest } from '../services/stockRequestValidator';
+import { OperationalClassification } from '../../src/domain/types';
+import { CatalogProductRef } from '../types/whatsappAudio';
+
+const BASE_PAYLOAD = {
+  operation: 'SAIDA',
+  productQuery: 'milho',
+  matchedProductId: 'prod_milho',
+  matchedProductCode: 'AGRO-MILHO-60',
+  quantity: 5,
+  unit: 'saco',
+  customerQuery: null,
+  unitPrice: null,
+  notes: '',
+  ambiguities: [],
+  missingInformation: [],
+  confidence: 0.95,
+};
+
+const CATALOG: CatalogProductRef[] = [
+  {
+    id: 'prod_milho',
+    internalCode: 'AGRO-MILHO-60',
+    sku: 'AGRO-MILHO-60',
+    name: 'MILHO EM GRÃO SACO 60KG',
+    category: 'Grãos',
+    brand: 'Agro Real',
+    unit: 'saco',
+    operationalClassification: OperationalClassification.ESTOQUE_PROPRIO,
+    availableStock: 10,
+    physicalStock: 10,
+    active: true,
+  },
+];
+
+function createProvider(content: unknown, status = 200) {
+  const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) =>
+    new Response(
+      status === 200
+        ? JSON.stringify({ choices: [{ message: { content } }] })
+        : JSON.stringify({ error: 'private upstream response body' }),
+      { status, headers: { 'content-type': 'application/json' } }
+    )
+  );
+  const provider = new OpenRouterExtractionProvider({
+    apiKey: 'test-openrouter-key',
+    model: 'nvidia/nemotron-3.5-super-vl:free',
+    fetchImpl: fetchMock as typeof fetch,
+  });
+  return { provider, fetchMock };
+}
+
+async function extract(content: unknown) {
+  const { provider } = createProvider(content);
+  return provider.extract({ transcription: 'Saída de cinco sacos de milho.', catalogSummary: CATALOG });
+}
+
+describe('OpenRouterExtractionProvider', () => {
+  it('valida JSON e solicita structured output estrito com o enum completo', async () => {
+    const { provider, fetchMock } = createProvider(JSON.stringify(BASE_PAYLOAD));
+    const result = await provider.extract({
+      transcription: 'Saída de cinco sacos de milho.',
+      catalogSummary: CATALOG,
+    });
+
+    expect(result.payload).toMatchObject(BASE_PAYLOAD);
+    const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(request.response_format.type).toBe('json_schema');
+    expect(request.response_format.json_schema.strict).toBe(true);
+    expect(request.provider.require_parameters).toBe(true);
+    expect(request.response_format.json_schema.schema.properties.operation.enum).toContain('VENDA');
+    expect(request.response_format.json_schema.schema.properties.operation.enum).toContain(
+      'DEVOLUCAO'
+    );
+    expect(request.response_format.json_schema.schema.required).toHaveLength(12);
+  });
+
+  it('extrai um objeto único de Markdown e texto adicional', async () => {
+    const content = `Resultado:\n\`\`\`json\n${JSON.stringify({
+      ...BASE_PAYLOAD,
+      operation: 'VENDA',
+    })}\n\`\`\`\nFim.`;
+    const result = await extract(content);
+
+    expect(result.payload.operation).toBe('VENDA');
+    expect(result.payload.quantity).toBe(5);
+  });
+
+  it('normaliza diferenças recuperáveis sem inventar operação, produto ou quantidade', async () => {
+    const result = await extract(
+      JSON.stringify({
+        operation: 'saída',
+        productQuery: 23,
+        quantity: 'não sei',
+      })
+    );
+
+    expect(result.payload.operation).toBe('SAIDA');
+    expect(result.payload.productQuery).toBe('');
+    expect(result.payload.matchedProductId).toBeNull();
+    expect(result.payload.quantity).toBeNull();
+    expect(result.payload.missingInformation).toContain('Confirme a quantidade solicitada.');
+
+    const validated = validateExtractedStockRequest(result.payload, CATALOG);
+    expect(validated.validationStatus).toBe('NEEDS_DISAMBIGUATION');
+    expect(validated.matchedProduct).toBeNull();
+    expect(validated.quantity).toBeNull();
+  });
+
+  it('converte operação desconhecida em INDEFINIDA para revisão, sem autorizar movimentação', async () => {
+    const result = await extract(
+      JSON.stringify({
+        ...BASE_PAYLOAD,
+        operation: 'OPERACAO_DESCONHECIDA',
+      })
+    );
+    const validated = validateExtractedStockRequest(result.payload, CATALOG);
+
+    expect(result.payload.operation).toBe('INDEFINIDA');
+    expect(validated.validationStatus).toBe('NEEDS_DISAMBIGUATION');
+    expect(validated.ambiguities).toContain(
+      'Tipo de movimentação não identificado; confirme a operação.'
+    );
+  });
+
+  it('mantém produto não identificado em revisão sem selecionar um candidato', async () => {
+    const result = await extract(
+      JSON.stringify({
+        ...BASE_PAYLOAD,
+        productQuery: 'produto inexistente',
+        matchedProductId: null,
+        matchedProductCode: null,
+      })
+    );
+    const validated = validateExtractedStockRequest(result.payload, CATALOG);
+
+    expect(validated.validationStatus).toBe('NEEDS_DISAMBIGUATION');
+    expect(validated.matchedProduct).toBeNull();
+    expect(validated.candidateProducts).toHaveLength(0);
+  });
+
+  it('mantém candidatos ambíguos para seleção manual', async () => {
+    const secondProduct: CatalogProductRef = {
+      ...CATALOG[0],
+      id: 'prod_milho_outro',
+      internalCode: 'AGRO-MILHO-25',
+      sku: 'AGRO-MILHO-25',
+      name: 'MILHO EM GRÃO SACO 25KG',
+    };
+    const result = await extract(
+      JSON.stringify({
+        ...BASE_PAYLOAD,
+        productQuery: 'milho',
+        matchedProductId: null,
+        matchedProductCode: null,
+      })
+    );
+    const validated = validateExtractedStockRequest(result.payload, [...CATALOG, secondProduct]);
+
+    expect(validated.validationStatus).toBe('NEEDS_DISAMBIGUATION');
+    expect(validated.matchedProduct).toBeNull();
+    expect(validated.candidateProducts).toHaveLength(2);
+  });
+
+  it('rejeita tipos irrecuperáveis com diagnóstico de campo sem conteúdo da resposta', async () => {
+    const maliciousValue = 'não registrar este conteúdo privado';
+    const { provider } = createProvider(
+      JSON.stringify({
+        ...BASE_PAYLOAD,
+        ambiguities: maliciousValue,
+      })
+    );
+
+    await expect(
+      provider.extract({ transcription: 'texto privado', catalogSummary: CATALOG })
+    ).rejects.toThrow('ambiguities:invalid_type');
+    await expect(
+      provider.extract({ transcription: 'texto privado', catalogSummary: CATALOG })
+    ).rejects.not.toThrow(maliciousValue);
+  });
+
+  it('trata resposta vazia ou sem objeto JSON sem expor o conteúdo recebido', async () => {
+    for (const [content, expectedMessage] of [
+      ['', 'Modelo de extração não retornou conteúdo JSON.'],
+      ['Não consigo interpretar a solicitação.', 'Resposta do modelo não está em JSON válido.'],
+    ]) {
+      const { provider } = createProvider(content);
+      await expect(
+        provider.extract({ transcription: 'texto privado', catalogSummary: CATALOG })
+      ).rejects.toThrow(expectedMessage);
+    }
+  });
+
+  it.each([401, 429, 503])('trata erro HTTP %s sem propagar o corpo do provedor', async (status) => {
+    const { provider } = createProvider(null, status);
+    await expect(
+      provider.extract({ transcription: 'texto privado', catalogSummary: CATALOG })
+    ).rejects.toThrow(`HTTP ${status}`);
+    await expect(
+      provider.extract({ transcription: 'texto privado', catalogSummary: CATALOG })
+    ).rejects.not.toThrow('private upstream response body');
+  });
+
+  it('repete uma tentativa após erro transitório e retorna a resposta estruturada', async () => {
+    const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) => {
+      if (fetchMock.mock.calls.length === 1) {
+        return new Response('', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(BASE_PAYLOAD) } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const provider = new OpenRouterExtractionProvider({
+      apiKey: 'test-openrouter-key',
+      maxRetries: 1,
+      timeoutMs: 1000,
+      fetchImpl: fetchMock as typeof fetch,
+    });
+
+    const result = await provider.extract({
+      transcription: 'Saída de cinco sacos de milho.',
+      catalogSummary: CATALOG,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.payload.operation).toBe('SAIDA');
+  });
+
+  it('repete timeout transitório e expõe timeout explícito quando as tentativas se esgotam', async () => {
+    const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) => {
+      if (fetchMock.mock.calls.length === 1) {
+        throw new DOMException('request timed out', 'TimeoutError');
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(BASE_PAYLOAD) } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const provider = new OpenRouterExtractionProvider({
+      apiKey: 'test-openrouter-key',
+      maxRetries: 1,
+      timeoutMs: 1234,
+      fetchImpl: fetchMock as typeof fetch,
+    });
+
+    const result = await provider.extract({
+      transcription: 'Saída de cinco sacos de milho.',
+      catalogSummary: CATALOG,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.payload.quantity).toBe(5);
+
+    const alwaysTimeout = vi.fn(async (..._args: Parameters<typeof fetch>) => {
+      throw new DOMException('request timed out', 'TimeoutError');
+    });
+    const timeoutProvider = new OpenRouterExtractionProvider({
+      apiKey: 'test-openrouter-key',
+      maxRetries: 0,
+      timeoutMs: 1234,
+      fetchImpl: alwaysTimeout as typeof fetch,
+    });
+    await expect(
+      timeoutProvider.extract({ transcription: 'texto privado', catalogSummary: CATALOG })
+    ).rejects.toThrow('tempo limite (1234 ms)');
+  });
+});

@@ -73,14 +73,17 @@ export function bootstrapWhatsAppServer() {
     apiKey: env.openRouterApiKey,
     baseUrl: env.openRouterBaseUrl,
     model: env.openRouterModel,
+    timeoutMs: env.openRouterTimeoutMs,
+    maxRetries: env.openRouterMaxRetries,
   });
 
   const sendReply = async (
     toPhoneE164: string,
     text: string,
-    wahaChatId?: string
+    wahaChatId?: string,
+    purpose?: 'clarification'
   ): Promise<boolean> => {
-    if (!env.whatsappReplyEnabled) {
+    if (!env.whatsappReplyEnabled && purpose !== 'clarification') {
       return false;
     }
     const result = await adapter.sendTextMessage?.({

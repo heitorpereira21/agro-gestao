@@ -2,19 +2,22 @@ import { z } from 'zod';
 import {
   CatalogProductRef,
   ExtractedStockPayload,
+  StockRequestOperation,
 } from '../../types/whatsappAudio';
 
+const STOCK_REQUEST_OPERATIONS = [
+  'ENTRADA',
+  'SAIDA',
+  'VENDA',
+  'DEVOLUCAO',
+  'TRANSFERENCIA',
+  'AJUSTE',
+  'NECESSIDADE_COMPRA',
+  'INDEFINIDA',
+] as const;
+
 export const extractedStockPayloadSchema = z.object({
-  operation: z.enum([
-    'ENTRADA',
-    'SAIDA',
-    'VENDA',
-    'DEVOLUCAO',
-    'TRANSFERENCIA',
-    'AJUSTE',
-    'NECESSIDADE_COMPRA',
-    'INDEFINIDA',
-  ]),
+  operation: z.enum(STOCK_REQUEST_OPERATIONS),
   productQuery: z.string().trim().max(240).default(''),
   matchedProductId: z.string().trim().max(128).nullable().default(null),
   matchedProductCode: z.string().trim().max(60).nullable().default(null),
@@ -26,7 +29,43 @@ export const extractedStockPayloadSchema = z.object({
   ambiguities: z.array(z.string().trim().max(240)).max(10).default([]),
   missingInformation: z.array(z.string().trim().max(240)).max(10).default([]),
   confidence: z.number().finite().min(0).max(1).default(0.5),
-});
+}).strict();
+
+const nullableString = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+const nullableNumber = { anyOf: [{ type: 'number' }, { type: 'null' }] };
+
+const extractionJsonSchema = {
+  type: 'object',
+  properties: {
+    operation: { type: 'string', enum: STOCK_REQUEST_OPERATIONS },
+    productQuery: { type: 'string' },
+    matchedProductId: nullableString,
+    matchedProductCode: nullableString,
+    quantity: nullableNumber,
+    unit: nullableString,
+    customerQuery: nullableString,
+    unitPrice: nullableNumber,
+    notes: { type: 'string' },
+    ambiguities: { type: 'array', items: { type: 'string' } },
+    missingInformation: { type: 'array', items: { type: 'string' } },
+    confidence: { type: 'number' },
+  },
+  required: [
+    'operation',
+    'productQuery',
+    'matchedProductId',
+    'matchedProductCode',
+    'quantity',
+    'unit',
+    'customerQuery',
+    'unitPrice',
+    'notes',
+    'ambiguities',
+    'missingInformation',
+    'confidence',
+  ],
+  additionalProperties: false,
+};
 
 export interface StockExtractionInput {
   transcription: string;
@@ -55,26 +94,256 @@ export interface OpenRouterExtractionOptions {
   apiKey: string;
   baseUrl?: string;
   model?: string;
+  timeoutMs?: number;
+  maxRetries?: number;
   fetchImpl?: typeof fetch;
 }
 
-function stripJsonCodeFence(raw: string): string {
+function extractJsonObject(raw: string): string | null {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return fenced ? fenced[1].trim() : trimmed;
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  if (candidate.startsWith('{') && candidate.endsWith('}')) return candidate;
+  if (candidate.startsWith('[')) return null;
+
+  let objectDepth = 0;
+  let arrayDepth = 0;
+  let inString = false;
+  let escaped = false;
+  let objectStart = -1;
+  const objects: string[] = [];
+
+  for (let index = 0; index < candidate.length; index += 1) {
+    const character = candidate[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+
+    if (character === '"') {
+      inString = true;
+    } else if (character === '[' && objectDepth === 0) {
+      arrayDepth += 1;
+    } else if (character === ']' && objectDepth === 0) {
+      arrayDepth = Math.max(0, arrayDepth - 1);
+    } else if (character === '{') {
+      if (objectDepth === 0 && arrayDepth === 0) objectStart = index;
+      objectDepth += 1;
+    } else if (character === '}') {
+      objectDepth -= 1;
+      if (objectDepth < 0) return null;
+      if (objectDepth === 0 && objectStart >= 0) {
+        objects.push(candidate.slice(objectStart, index + 1));
+        objectStart = -1;
+      }
+    }
+  }
+
+  return objects.length === 1 && objectDepth === 0 ? objects[0] : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeOperation(value: unknown): StockRequestOperation | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
+  return STOCK_REQUEST_OPERATIONS.includes(normalized as StockRequestOperation)
+    ? (normalized as StockRequestOperation)
+    : null;
+}
+
+function parseModelNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+
+  const trimmed = value.trim();
+  if (/^[+-]?\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (/^[+-]?\d+[.,]\d{1,2}$/.test(trimmed)) {
+    const parsed = Number(trimmed.replace(',', '.'));
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function normalizeExtractedPayload(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+
+  const normalized: Record<string, unknown> = { ...value };
+  const ambiguities = Array.isArray(value.ambiguities) ? [...value.ambiguities] : [];
+  const missingInformation = Array.isArray(value.missingInformation)
+    ? [...value.missingInformation]
+    : [];
+  const addAmbiguity = (message: string) => {
+    if (ambiguities.every((item) => item !== message)) ambiguities.push(message);
+  };
+  const addMissingInformation = (message: string) => {
+    if (missingInformation.every((item) => item !== message)) {
+      missingInformation.push(message);
+    }
+  };
+
+  const operation = normalizeOperation(value.operation);
+  normalized.operation = operation ?? 'INDEFINIDA';
+  if (!operation) {
+    addAmbiguity('Tipo de movimentação não identificado; confirme a operação.');
+  }
+
+  if (typeof value.productQuery !== 'string' && value.productQuery !== undefined) {
+    normalized.productQuery = '';
+    addAmbiguity('Produto não identificado; confirme o produto.');
+  }
+
+  for (const field of ['matchedProductId', 'matchedProductCode', 'unit', 'customerQuery'] as const) {
+    const fieldValue = value[field];
+    if (fieldValue !== undefined && fieldValue !== null && typeof fieldValue !== 'string') {
+      normalized[field] = null;
+      addAmbiguity(
+        field === 'unit'
+          ? 'Unidade não identificada; confirme a unidade.'
+          : field === 'customerQuery'
+            ? 'Cliente não identificado; confirme o cliente.'
+            : 'Produto não identificado; confirme o produto.'
+      );
+    }
+  }
+
+  const quantity = parseModelNumber(value.quantity);
+  if (value.quantity !== undefined && value.quantity !== null) {
+    normalized.quantity = quantity !== null && quantity > 0 ? quantity : null;
+    if (normalized.quantity === null) {
+      addMissingInformation('Confirme a quantidade solicitada.');
+      addAmbiguity('Quantidade não identificada com segurança.');
+    }
+  } else {
+    normalized.quantity = null;
+  }
+
+  const unitPrice = parseModelNumber(value.unitPrice);
+  if (value.unitPrice !== undefined && value.unitPrice !== null) {
+    normalized.unitPrice = unitPrice !== null && unitPrice >= 0 ? unitPrice : null;
+    if (normalized.unitPrice === null) {
+      addAmbiguity('Preço unitário não identificado com segurança.');
+    }
+  } else {
+    normalized.unitPrice = null;
+  }
+
+  if (typeof value.notes !== 'string' && value.notes !== undefined) {
+    normalized.notes = '';
+    addAmbiguity('Observações não puderam ser interpretadas; confirme os dados.');
+  }
+
+  if (Array.isArray(value.ambiguities)) normalized.ambiguities = ambiguities;
+  if (Array.isArray(value.missingInformation)) {
+    normalized.missingInformation = missingInformation;
+  }
+  if (value.ambiguities === undefined) normalized.ambiguities = ambiguities;
+  if (value.missingInformation === undefined) {
+    normalized.missingInformation = missingInformation;
+  }
+
+  const confidence = parseModelNumber(value.confidence);
+  normalized.confidence =
+    confidence !== null && confidence >= 0 && confidence <= 1 ? confidence : 0.5;
+
+  return normalized;
+}
+
+function describeSchemaIssues(error: z.ZodError): string {
+  const knownFields = new Set([
+    'operation',
+    'productQuery',
+    'matchedProductId',
+    'matchedProductCode',
+    'quantity',
+    'unit',
+    'customerQuery',
+    'unitPrice',
+    'notes',
+    'ambiguities',
+    'missingInformation',
+    'confidence',
+  ]);
+  const summaries = error.issues.map((issue) => {
+    const firstPathSegment = issue.path[0];
+    const field =
+      typeof firstPathSegment === 'string' && knownFields.has(firstPathSegment)
+        ? firstPathSegment
+        : 'payload';
+    return `${field}:${issue.code}`;
+  });
+  return Array.from(new Set(summaries)).slice(0, 6).join(', ');
 }
 
 export class OpenRouterExtractionProvider implements StockExtractionProvider {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly model: string;
+  private readonly timeoutMs: number;
+  private readonly maxRetries: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: OpenRouterExtractionOptions) {
     this.apiKey = options.apiKey.trim();
     this.baseUrl = (options.baseUrl ?? 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
     this.model = options.model ?? 'google/gemini-2.5-flash';
+    this.timeoutMs = options.timeoutMs ?? 25000;
+    this.maxRetries = options.maxRetries ?? 2;
     this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  private async requestWithRetries(
+    url: string,
+    init: Omit<RequestInit, 'signal'>
+  ): Promise<Response> {
+    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, {
+          ...init,
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch (error) {
+        if (attempt >= this.maxRetries) {
+          const errorName =
+            typeof error === 'object' && error !== null && 'name' in error
+              ? String(error.name)
+              : '';
+          if (errorName === 'TimeoutError' || errorName === 'AbortError') {
+            throw new ExtractionUpstreamError(
+              `Consulta ao OpenRouter excedeu o tempo limite (${this.timeoutMs} ms).`,
+              504
+            );
+          }
+          throw new ExtractionUpstreamError(
+            'Falha de comunicação com OpenRouter.',
+            502
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+        continue;
+      }
+
+      const retryableStatus = [408, 425, 429, 500, 502, 503, 504].includes(
+        response.status
+      );
+      if (!retryableStatus || attempt >= this.maxRetries) return response;
+      await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+    }
+
+    throw new ExtractionUpstreamError('Falha de comunicação com OpenRouter.', 502);
   }
 
   public async extract(input: StockExtractionInput): Promise<StockExtractionResult> {
@@ -96,12 +365,13 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
     const systemPrompt = [
       'Você extrai intenções de movimentação ou necessidade de estoque a partir de áudio transcrito de vendedores da Agro Real.',
       'REGRAS ESTRITAS:',
-      '1. NUNCA invente produto, quantidade, unidade, cliente ou preço. Se algum dado estiver ausente ou incerto, retorne null e descreva o problema em ambiguities e/ou missingInformation.',
+      '1. NUNCA invente produto, quantidade, unidade, cliente ou preço. Se algum dado estiver ausente ou incerto, use null ou string vazia conforme o campo e descreva o problema em ambiguities e/ou missingInformation.',
       '2. Se houver mais de um produto possível no catálogo, NÃO escolha aleatoriamente: deixe matchedProductId e matchedProductCode como null e explique em ambiguities.',
       '3. Quando um cliente for mencionado, preencha customerQuery com o nome mencionado. Quando houver preço unitário mencionado, preencha unitPrice.',
       '4. Liste dados ausentes ou ambíguos (ex: quantidade, produto, unidade, cliente) em missingInformation para revisão humana.',
-      '5. Responda EXCLUSIVAMENTE com JSON válido no formato:',
-      '{"operation":"ENTRADA|SAIDA|TRANSFERENCIA|AJUSTE|NECESSIDADE_COMPRA|INDEFINIDA","productQuery":"string","matchedProductId":string|null,"matchedProductCode":string|null,"quantity":number|null,"unit":string|null,"customerQuery":string|null,"unitPrice":number|null,"notes":"string","ambiguities":["string"],"missingInformation":["string"],"confidence":number}',
+      '5. operation deve ser exatamente um destes valores: ENTRADA, SAIDA, VENDA, DEVOLUCAO, TRANSFERENCIA, AJUSTE, NECESSIDADE_COMPRA ou INDEFINIDA. Use INDEFINIDA e peça confirmação se não puder classificar com segurança.',
+      '6. quantity deve ser um número positivo ou null. Não converta texto incerto em quantidade.',
+      '7. Retorne todos os campos do schema, sem campos extras, texto adicional ou Markdown. Campos sem valor devem usar null, string vazia ou array vazio conforme o tipo.',
     ].join('\n');
 
     const userPrompt = [
@@ -109,7 +379,7 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       `\nTranscrição do vendedor:\n"""${input.transcription}"""`,
     ].join('\n');
 
-    const response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+    const response = await this.requestWithRetries(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
@@ -118,13 +388,20 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       body: JSON.stringify({
         model: this.model,
         temperature: 0,
-        response_format: { type: 'json_object' },
+        provider: { require_parameters: true },
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            name: 'stock_request_extraction',
+            strict: true,
+            schema: extractionJsonSchema,
+          },
+        },
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
         ],
       }),
-      signal: AbortSignal.timeout(25000),
     });
 
     if (!response.ok) {
@@ -134,10 +411,26 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       );
     }
 
-    const body = (await response.json()) as {
-      choices?: Array<{ message?: { content?: unknown } }>;
+    let body: {
+      choices?: Array<{ message?: { content?: unknown; refusal?: unknown } }>;
     };
-    const rawContent = body?.choices?.[0]?.message?.content;
+    try {
+      body = (await response.json()) as typeof body;
+    } catch {
+      throw new ExtractionUpstreamError(
+        'OpenRouter retornou uma resposta inválida.',
+        502
+      );
+    }
+
+    const message = body?.choices?.[0]?.message;
+    if (message?.refusal) {
+      throw new ExtractionUpstreamError(
+        'Modelo de extração não processou a solicitação.',
+        422
+      );
+    }
+    const rawContent = message?.content;
     if (typeof rawContent !== 'string' || !rawContent.trim()) {
       throw new ExtractionUpstreamError(
         'Modelo de extração não retornou conteúdo JSON.',
@@ -147,7 +440,9 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
 
     let parsedJson: unknown;
     try {
-      parsedJson = JSON.parse(stripJsonCodeFence(rawContent));
+      const jsonObject = extractJsonObject(rawContent);
+      if (!jsonObject) throw new Error('No unique JSON object found.');
+      parsedJson = JSON.parse(jsonObject);
     } catch {
       throw new ExtractionUpstreamError(
         'Resposta do modelo não está em JSON válido.',
@@ -155,10 +450,12 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       );
     }
 
-    const validated = extractedStockPayloadSchema.safeParse(parsedJson);
+    const validated = extractedStockPayloadSchema.safeParse(
+      normalizeExtractedPayload(parsedJson)
+    );
     if (!validated.success) {
       throw new ExtractionUpstreamError(
-        'JSON retornado pelo modelo não atende ao schema esperado.',
+        `Resposta do modelo incompatível com o schema (${describeSchemaIssues(validated.error)}).`,
         422
       );
     }

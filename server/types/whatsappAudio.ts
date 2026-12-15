@@ -277,8 +277,15 @@ export interface ServerAuditEntry {
   summary: string;
 }
 
+export type WhatsAppReplyPurpose = 'clarification';
+
 export interface WhatsAppReplySender {
-  (toPhoneE164: string, text: string, wahaChatId?: string): Promise<boolean>;
+  (
+    toPhoneE164: string,
+    text: string,
+    wahaChatId?: string,
+    purpose?: WhatsAppReplyPurpose
+  ): Promise<boolean>;
 }
 
 export interface IntakeExecutionResult {

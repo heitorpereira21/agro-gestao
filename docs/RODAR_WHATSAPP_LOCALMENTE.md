@@ -41,7 +41,7 @@ Este guia explica como rodar o **Agro Real Gestão** localmente para desenvolver
    | `WAHA_REQUEST_TIMEOUT_MS` | Opcional | Timeout das chamadas à API WAHA (padrão: 15000 ms). |
    | `WHATSAPP_API_BASE_URL` / `WHATSAPP_API_TOKEN` / `WHATSAPP_ALLOWED_MEDIA_HOSTS` | Provedores genéricos | Compatibilidade com adaptadores HMAC genéricos (ex.: Evolution API). `ALLOWED_MEDIA_HOSTS` é a lista anti-SSRF de domínios para download de áudios. |
    | `WHATSAPP_WEBHOOK_SECRET` | Para testar webhook | Segredo HMAC-SHA256 do `POST /api/webhooks/whatsapp` (adaptadores genéricos). |
-   | `WHATSAPP_REPLY_ENABLED` | Opcional | Ativa respostas curtas automáticas ao vendedor pelo WhatsApp (padrão: `false`). |
+   | `WHATSAPP_REPLY_ENABLED` | Opcional | Ativa confirmações automáticas e notificações de decisão (padrão: `false`). Pedidos ambíguos ainda enviam somente a pergunta de esclarecimento necessária. |
    | `WHATSAPP_REPLY_ON_RECEIVE` / `WHATSAPP_REPLY_ON_DECISION` | Opcional | Envia confirmação ao receber a solicitação e notificação após decisão do admin (padrão: `true`). |
    | `TRANSCRIPTION_PROVIDER` | Opcional | Padrão `groq`. Use `openai` para outro endpoint OpenAI-compatible ou `gemini` para Gemini. |
    | `GROQ_API_KEY` | Necessária para Groq | Chave secreta do backend; não use prefixo `VITE_` nem a compartilhe. O endpoint Groq é configurado no servidor. |
@@ -50,6 +50,7 @@ Este guia explica como rodar o **Agro Real Gestão** localmente para desenvolver
    | `GEMINI_API_KEY` / `GEMINI_TRANSCRIPTION_MODEL` | Alternativa | Usa Gemini quando `TRANSCRIPTION_PROVIDER=gemini`. |
    | `OPENROUTER_API_KEY` | Só c/ extração real | Chave da API do OpenRouter para interpretar intenção (produto, quantidade, unidade, operação, cliente). |
    | `OPENROUTER_BASE_URL` / `OPENROUTER_MODEL` | Opcional | Padrões: `https://openrouter.ai/api/v1` e `google/gemini-2.5-flash`. Modelo configurável por variável de ambiente. |
+   | `OPENROUTER_TIMEOUT_MS` / `OPENROUTER_MAX_RETRIES` | Opcional | Timeout por tentativa (padrão 25000 ms) e tentativas após falhas transitórias (padrão 2). |
    | `MAX_AUDIO_BYTES` / `MAX_AUDIO_DURATION_SECONDS` | Opcional | Limites de tamanho (padrão 10 MB) e duração (padrão 300 s) de áudio. |
    | `MAX_TEXT_LENGTH` / `PROCESSING_TIMEOUT_MS` | Opcional | Limite de texto (padrão 2000 chars) e tempo de processamento (padrão 120 s). |
    | `STOCK_REQUESTS_STORE_PATH` | Opcional | Caminho do repositório JSON local de propostas (padrão: `server/data/stock-requests.json`). |
@@ -62,22 +63,74 @@ Este guia explica como rodar o **Agro Real Gestão** localmente para desenvolver
 
 ---
 
-## 3. Como Subir o Projeto Localmente
+## 3. Iniciar e parar localmente no Windows
 
-Rode um único comando na raiz do projeto:
+Use **dois terminais PowerShell**. O frontend e o backend rodam juntos; o WAHA roda em um container Docker separado.
 
-```bash
+### Terminal A — backend e frontend
+
+Abra o PowerShell na raiz do projeto e inicie o servidor:
+
+```powershell
+Set-Location 'C:\Users\Bernardo\Documents\AgroRealGestao\agro-gestao'
 npm run dev
 ```
 
-Esse comando executa `tsx server/index.ts`, que inicia **um único servidor** contendo:
-- **Backend Express** (`/api/health`, `/api/webhooks/whatsapp`, `/api/whatsapp/*`)
-- **Frontend React + Vite** em modo middleware na mesma porta (`http://localhost:3000` se `WHATSAPP_SERVER_PORT="3000"`, ou `http://localhost:3001` se mantiver o valor padrão do `.env.example`).
+Com a configuração local padrão, o frontend e a API ficam em `http://localhost:3001`. Mantenha esse terminal aberto: fechar o terminal encerra o backend. O processo carrega o `.env` ao iniciar; reinicie-o após mudar qualquer variável de ambiente.
 
-Para conferir se o backend está no ar:
-```bash
-curl http://localhost:3001/api/health
+### Terminal B — WAHA no Docker
+
+Inicie o Docker Desktop. Na raiz do projeto, confira se o container `waha` já existe:
+
+```powershell
+Set-Location 'C:\Users\Bernardo\Documents\AgroRealGestao\agro-gestao'
+docker info
+$container = docker ps -a --filter "name=^waha$" --format "{{.Names}}"
+if ($container -eq 'waha') {
+    $running = docker inspect -f "{{.State.Running}}" waha
+    if ($running -ne 'true') { docker start waha }
+} else {
+    .\setup-waha.ps1
+}
 ```
+
+`setup-waha.ps1` é para a configuração inicial: ele exige o backend ativo, configura a sessão e **remove e recria** um container `waha` que já exista. No primeiro uso, reinicie o Terminal A depois do script para carregar o `.env` que ele atualizou. No uso diário, não execute o script novamente: use `docker start waha` somente se o container estiver parado. A sessão fica persistida em `sessions/`; `waha.env` guarda as credenciais e não deve ser compartilhado.
+
+### Conferir se os serviços estão ativos
+
+```powershell
+Invoke-RestMethod http://localhost:3001/api/health
+docker ps --filter "name=^waha$" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+```
+
+Para consultar a sessão sem imprimir a chave de API:
+
+```powershell
+$apiKeyLine = Select-String -Path .\waha.env -Pattern '^WAHA_API_KEY=' | Select-Object -Last 1
+if (!$apiKeyLine) { throw 'WAHA_API_KEY não encontrada em waha.env.' }
+$apiKey = $apiKeyLine.Line.Substring($apiKeyLine.Line.IndexOf('=') + 1).Trim().Trim('"').Trim("'")
+$sessions = Invoke-RestMethod http://localhost:3000/api/sessions -Headers @{ 'X-Api-Key' = $apiKey }
+$sessions | Select-Object name, status | Format-Table
+Remove-Variable apiKey, apiKeyLine, sessions
+```
+
+Abra `http://localhost:3000/dashboard` para o Dashboard do WAHA e `http://localhost:3001` para o Agro Real Gestão. Na primeira conexão, escaneie o QR Code da sessão `agroreal` e aguarde `WORKING`; `SCAN_QR_CODE` significa que ainda falta escanear. A porta 3000 deve permanecer local, sem exposição pública.
+
+Para parar manualmente, use `Ctrl+C` no Terminal A e, se também quiser parar o WAHA:
+
+```powershell
+docker stop waha
+```
+
+Fechar apenas o Terminal A não para o container Docker. Ao voltar, reabra o backend e inicie `waha` se estiver parado.
+
+### Fluxo de teste real
+
+1. Faça login no frontend com uma conta Google autorizada como administrador.
+2. Abra **Áudios WhatsApp** e espere a sincronização de vendedores e catálogo; o vendedor precisa estar ativo, com WhatsApp habilitado e telefone cadastrado.
+3. Envie, de um telefone autorizado, um áudio curto com operação, quantidade, unidade e produto identificável pelo catálogo. Exemplo: “Registrar uma saída de estoque de dois sacos do produto [código e nome exatos do catálogo].”
+4. Confira a proposta no painel. Se estiver ambígua, esclareça os dados com o vendedor; não aprove uma proposta com produto/unidade/quantidade incertos.
+5. A aprovação exige um administrador diferente do autor da solicitação. `ALLOW_ADMIN_SELF_APPROVAL=false` é a proteção padrão; o estoque só muda após aprovação autorizada.
 
 ### Rotina de diagnóstico do WhatsApp
 
@@ -142,34 +195,34 @@ npm run lint
 npm run build
 ```
 
-### B) Testando o Webhook Manualmente com `curl` (HMAC local)
-Com o servidor rodando e `WHATSAPP_WEBHOOK_SECRET="meu-segredo-local"` no `.env` (e após abrir a tela **Áudios WhatsApp** como admin para sincronizar um vendedor com telefone cadastrado), você pode simular um disparo assinado no terminal:
+### B) Testar a autenticação local do webhook WAHA
 
-```bash
-node -e '
-const crypto = require("node:crypto");
-const secret = process.env.WHATSAPP_WEBHOOK_SECRET || "meu-segredo-local";
-const port = process.env.WHATSAPP_SERVER_PORT || "3001";
-const payload = JSON.stringify({
-  event: "audio.received",
-  messageId: "msg-teste-001",
-  from: "5532999999999",
-  audio: {
-    base64: Buffer.from("fake-ogg-bytes-apenas-para-teste-fluxo").toString("base64"),
-    mimeType: "audio/ogg"
-  }
-});
-const sig = "sha256=" + crypto.createHmac("sha256", secret).update(payload).digest("hex");
-fetch(`http://localhost:${port}/api/webhooks/whatsapp`, {
-  method: "POST",
-  headers: {
-    "content-type": "application/json",
-    "x-whatsapp-signature": sig
-  },
-  body: payload
-}).then(async r => console.log(r.status, await r.text()));
-'
+O adaptador WAHA usa `X-Waha-Secret` (não HMAC). O evento de teste abaixo é ignorado pelo backend; não cria solicitação nem altera o status da sessão ou o estoque. Os comandos leem o segredo localmente e não o imprimem:
+
+```powershell
+$secretLine = Select-String -Path .\.env -Pattern '^WAHA_WEBHOOK_SECRET=' | Select-Object -Last 1
+if (!$secretLine) { throw 'WAHA_WEBHOOK_SECRET não encontrado no .env.' }
+$secret = $secretLine.Line.Substring($secretLine.Line.IndexOf('=') + 1).Trim().Trim('"').Trim("'")
+$payload = '{"event":"test.ignored","session":"agroreal","payload":{}}'
+$valid = Invoke-WebRequest http://localhost:3001/api/webhooks/whatsapp `
+    -Method Post -ContentType 'application/json' `
+    -Headers @{ 'X-Waha-Secret' = $secret } -Body $payload -UseBasicParsing
+"Segredo válido: HTTP $([int]$valid.StatusCode)"
+$invalidStatus = 0
+try {
+    $null = Invoke-WebRequest http://localhost:3001/api/webhooks/whatsapp `
+        -Method Post -ContentType 'application/json' `
+        -Headers @{ 'X-Waha-Secret' = 'invalid-test-secret' } -Body $payload -UseBasicParsing
+    $invalidStatus = 200
+} catch {
+    if ($_.Exception.Response) { $invalidStatus = [int]$_.Exception.Response.StatusCode }
+}
+if ($invalidStatus -ne 401) { throw "Segredo inválido retornou HTTP $invalidStatus; esperado 401." }
+'Segredo inválido: HTTP 401'
+Remove-Variable secret, secretLine, payload, valid, invalidStatus
 ```
+
+Para o fluxo real, use um vendedor autorizado e envie uma mensagem nova pelo WhatsApp conectado; não use um áudio falso ou reenvie uma solicitação já processada.
 
 ### C) Conectando um Provedor Real de WhatsApp em Desenvolvimento
 Para receber webhooks reais da **Evolution API** ou **Meta WhatsApp Cloud API** direto na sua máquina:

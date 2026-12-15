@@ -404,11 +404,13 @@ export class WhatsAppAudioIntakeService {
     const needsAttention =
       validatedExtraction.validationStatus === 'NEEDS_DISAMBIGUATION' ||
       validatedExtraction.ambiguities.length > 0;
-    let text = `Recebi sua solicitação de ${op}${qty} de ${product}. Ela foi encaminhada para aprovação do administrador.`;
     if (needsAttention) {
-      text += ' Alguns dados precisarão de conferência manual antes da confirmação.';
+      return 'Recebi sua solicitação, mas alguns dados precisam ser esclarecidos antes da aprovação. Por favor, confirme a operação, o produto e a quantidade. Nenhum estoque será alterado antes da aprovação administrativa.';
     }
-    return text.slice(0, 300);
+    return `Recebi sua solicitação de ${op}${qty} de ${product}. Ela foi encaminhada para aprovação do administrador.`.slice(
+      0,
+      300
+    );
   }
 
   private async persistFailedRequest(params: {
@@ -568,12 +570,16 @@ export class WhatsAppAudioIntakeService {
     });
 
     // 6. Resposta curta ao vendedor (best-effort; falha no envio não desfaz a proposta)
-    if (this.replyOnReceive && this.sendReply) {
+    const needsClarification =
+      validatedExtraction.validationStatus === 'NEEDS_DISAMBIGUATION' ||
+      validatedExtraction.ambiguities.length > 0;
+    if ((this.replyOnReceive || needsClarification) && this.sendReply) {
       try {
         const sent = await this.sendReply(
           normalizePhoneDigits(message.senderPhone),
           this.buildReceiveReplyText(validatedExtraction),
-          message.wahaChatId
+          message.wahaChatId,
+          needsClarification ? 'clarification' : undefined
         );
         await this.repository.appendAudit({
           id: `waud_${crypto.randomUUID()}`,

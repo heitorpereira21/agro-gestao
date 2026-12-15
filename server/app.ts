@@ -80,7 +80,12 @@ const referenceSyncSchema = z.object({
 });
 
 export interface WhatsAppReplySender {
-  (toPhoneE164: string, text: string, wahaChatId?: string): Promise<boolean>;
+  (
+    toPhoneE164: string,
+    text: string,
+    wahaChatId?: string,
+    purpose?: 'clarification'
+  ): Promise<boolean>;
 }
 
 export interface CreateWhatsAppAudioAppDeps {

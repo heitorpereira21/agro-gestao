@@ -185,6 +185,8 @@ ALLOW_ADMIN_SELF_APPROVAL="false"
 - **Groq Speech-to-Text**: crie uma chave em https://console.groq.com/keys e salve-a como `GROQ_API_KEY` no `.env` do backend. A URL é `https://api.groq.com/openai/v1/audio/transcriptions`; o modelo inicial é `whisper-large-v3-turbo`. Não compartilhe nem use a chave em variáveis `VITE_`.
 - **Transcrição alternativa**: para Gemini, defina `TRANSCRIPTION_PROVIDER=gemini` e `GEMINI_API_KEY`. Endpoints OpenAI-compatible legados usam `TRANSCRIPTION_PROVIDER=openai`, `TRANSCRIPTION_API_URL` e `TRANSCRIPTION_API_KEY`.
 
+O backend solicita ao OpenRouter uma resposta `json_schema` estrita. Ao trocar `OPENROUTER_MODEL`, confirme que o modelo/endpoint anuncia suporte a `structured_outputs`; respostas continuam validadas no servidor. Dados ausentes ou ambíguos ficam marcados para esclarecimento e não alteram estoque; o backend envia somente a pergunta de esclarecimento necessária mesmo quando confirmações rotineiras estão desabilitadas. A aprovação administrativa permanece obrigatória para qualquer movimentação. Timeout e novas tentativas usam `OPENROUTER_TIMEOUT_MS` e `OPENROUTER_MAX_RETRIES`.
+
 ---
 
 ## 6. Configurar o Firebase

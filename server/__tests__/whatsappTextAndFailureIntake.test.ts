@@ -71,7 +71,12 @@ async function startIntakeServer(options: {
   transcriptionFetch?: typeof fetch;
   openRouterFetch?: typeof fetch;
   mediaFetch?: typeof fetch;
-  sendReply?: (to: string, text: string) => Promise<boolean>;
+  sendReply?: (
+    to: string,
+    text: string,
+    wahaChatId?: string,
+    purpose?: 'clarification'
+  ) => Promise<boolean>;
   replyOnReceive?: boolean;
   adapter?: WhatsAppAdapter;
   logger?: SafeLogger;
@@ -563,6 +568,61 @@ describe('WhatsApp Intake — texto, falhas de IA/transcrição, desconhecidos e
     expect(stored?.validationStatus).toBe('NEEDS_DISAMBIGUATION');
     expect(stored?.extractedData.matchedProduct).toBeNull();
     expect(stored?.extractedData.ambiguities.some((a) => a.includes('não identificado'))).toBe(true);
+  });
+
+  it('solicita esclarecimento ao vendedor quando a interpretação é ambígua', async () => {
+    const sentMessages: Array<{ to: string; text: string; purpose?: string }> = [];
+    const openRouterNeedsClarification = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  operation: 'INDEFINIDA',
+                  productQuery: 'milho',
+                  matchedProductId: null,
+                  matchedProductCode: null,
+                  quantity: null,
+                  unit: null,
+                  customerQuery: null,
+                  unitPrice: null,
+                  notes: '',
+                  ambiguities: ['Tipo de operação não identificado'],
+                  missingInformation: ['operação', 'quantidade'],
+                  confidence: 0.3,
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    const ctx = await startIntakeServer({
+      openRouterFetch: openRouterNeedsClarification,
+      replyOnReceive: false,
+      sendReply: async (to: string, text: string, _wahaChatId, purpose) => {
+        sentMessages.push({ to, text, purpose });
+        return true;
+      },
+    });
+    servers.push(ctx.server);
+
+    await postWebhook(ctx.baseUrl, {
+      messageId: 'wamid.clarification.001',
+      from: '34999887766',
+      text: 'Movimenta o milho.',
+    });
+
+    const stored = await ctx.repository.findRequestByMessageId('wamid.clarification.001');
+    expect(stored?.status).toBe('PENDENTE_APROVACAO');
+    expect(stored?.validationStatus).toBe('NEEDS_DISAMBIGUATION');
+    expect(stored?.directStockMutationAttempted).toBe(false);
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].purpose).toBe('clarification');
+    expect(sentMessages[0].text).toContain('confirme a operação, o produto e a quantidade');
+    expect(sentMessages[0].text).toContain('Nenhum estoque será alterado');
   });
 
   it('áudio com MIME inválido é rejeitado antes da IA', async () => {
