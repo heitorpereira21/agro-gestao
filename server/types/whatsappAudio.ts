@@ -283,6 +283,8 @@ export interface PendingStockRequest {
   linkedOrderId?: string;
   linkedOrderNumber?: string;
   linkedAuditId?: string;
+  /** IDs das mensagens que chegaram como esclarecimento desta mesma proposta. */
+  clarificationMessageIds?: string[];
   syncedToFirestore: boolean;
   directStockMutationAttempted: false;
 }
@@ -321,6 +323,7 @@ export interface ServerAuditEntry {
     | 'WHATSAPP_REPLY_SENT'
     | 'WHATSAPP_REPLY_FAILED'
     | 'CONSULTATION_RECEIVED'
+    | 'CLARIFICATION_APPLIED'
     | 'ADMIN_PERMISSION_DENIED'
     | 'REFERENCE_SYNCED';
   messageId?: string;
@@ -375,6 +378,14 @@ export interface WahaDiagnosticsSnapshot {
     failed: number;
     processing: number;
     unknownSenders: number;
+    /** Atividade por vendedor identificado (A-6 do dashboard). */
+    bySeller?: Array<{
+      sellerName: string;
+      pending: number;
+      approved: number;
+      rejected: number;
+      failed: number;
+    }>;
   };
   errorMessage?: string;
 }

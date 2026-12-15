@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -45,6 +45,10 @@ import {
   UserRole,
 } from '../domain/types';
 import { formatCurrency, formatDateTimeBR, toValidDate } from '../lib/utils';
+import {
+  fetchWhatsAppDiagnostics,
+  WhatsAppDiagnosticsSnapshot,
+} from '../services/whatsappReviewClient';
 
 /** Limite de documentos carregados em tempo real pelo AppContext para stock_movements. */
 const STOCK_MOVEMENTS_LISTENER_LIMIT = 2000;
@@ -84,9 +88,44 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     orderItems,
     visibleClients,
     stockMovements,
+    firebaseUser,
   } = useApp();
 
   const [period, setPeriod] = useState<PeriodPreset>('ALL');
+  const [waDiagnostics, setWaDiagnostics] = useState<WhatsAppDiagnosticsSnapshot | null>(
+    null
+  );
+  const [waDiagnosticsError, setWaDiagnosticsError] = useState<string | null>(null);
+  const [waDiagnosticsLoading, setWaDiagnosticsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    let active = true;
+    setWaDiagnosticsLoading(true);
+    void (async () => {
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const snapshot = await fetchWhatsAppDiagnostics(idToken);
+        if (active) {
+          setWaDiagnostics(snapshot);
+          setWaDiagnosticsError(null);
+        }
+      } catch (err) {
+        if (active) {
+          setWaDiagnosticsError(
+            err instanceof Error
+              ? err.message
+              : 'Diagnóstico do WhatsApp indisponível.'
+          );
+        }
+      } finally {
+        if (active) setWaDiagnosticsLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [firebaseUser]);
 
   const startDate = useMemo(() => {
     const now = new Date();
@@ -440,6 +479,88 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </p>
         </div>
       </div>
+
+      {/* A-6/A-7: WhatsApp stock proposals (admin only) */}
+      {session.activeRole === UserRole.ADMINISTRADOR && (
+        <div className="rounded-xl border border-[#DCE4EE] bg-white p-5 space-y-4 shadow-xs">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 font-display">
+                Solicitações de Estoque via WhatsApp
+              </h2>
+              <p className="text-xs text-slate-500">
+                Fila de propostas dos vendedores aguardando decisão administrativa
+              </p>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                waDiagnostics?.apiAvailable
+                  ? 'border-[#C8DAEE] bg-[#EFF4FA] text-[#103E70]'
+                  : 'border-amber-300 bg-amber-50 text-amber-800'
+              }`}
+            >
+              WAHA: {waDiagnostics?.sessionStatus ?? (waDiagnosticsLoading ? 'consultando…' : 'indisponível')}
+            </span>
+          </div>
+
+          {waDiagnosticsError ? (
+            <p className="text-xs text-amber-700">
+              {waDiagnosticsError} — o restante do painel continua funcionando normalmente.
+            </p>
+          ) : !waDiagnostics ? (
+            <p className="text-sm text-slate-500">
+              {waDiagnosticsLoading ? 'Carregando indicadores do WhatsApp…' : 'Sem dados de WhatsApp.'}
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                {[
+                  { label: 'Pendentes', value: waDiagnostics.metrics.pending, tone: 'text-amber-700' },
+                  { label: 'Esclarecimento', value: waDiagnostics.metrics.needsClarification, tone: 'text-amber-800' },
+                  { label: 'Aprovadas', value: waDiagnostics.metrics.approved, tone: 'text-emerald-700' },
+                  { label: 'Rejeitadas', value: waDiagnostics.metrics.rejected, tone: 'text-[#92141A]' },
+                  { label: 'Falhas', value: waDiagnostics.metrics.failed, tone: 'text-slate-600' },
+                ].map((kpi) => (
+                  <div key={kpi.label} className="rounded-lg border border-[#EFF4FA] bg-[#F6F8FB] px-3 py-2">
+                    <p className="text-[11px] font-medium text-slate-500">{kpi.label}</p>
+                    <p className={`text-xl font-bold font-mono tabular-nums ${kpi.tone}`}>
+                      {kpi.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {(waDiagnostics.metrics.bySeller?.length ?? 0) > 0 && (
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={waDiagnostics.metrics.bySeller}
+                      margin={{ top: 8, right: 16, left: 8, bottom: 8 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#DCE4EE" vertical={false} />
+                      <XAxis
+                        dataKey="sellerName"
+                        tick={{ fontSize: 11, fill: '#475569' }}
+                        axisLine={{ stroke: '#CBD5E1' }}
+                        interval={0}
+                      />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#475569' }} axisLine={false} />
+                      <Tooltip
+                        contentStyle={{ borderRadius: '8px', borderColor: '#C8DAEE', fontSize: '12px' }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+                      <Bar dataKey="pending" name="Pendentes" stackId="wa" fill="#B45309" />
+                      <Bar dataKey="approved" name="Aprovadas" stackId="wa" fill="#103E70" />
+                      <Bar dataKey="rejected" name="Rejeitadas" stackId="wa" fill="#92141A" />
+                      <Bar dataKey="failed" name="Falhas" stackId="wa" fill="#94A3B8" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Charts Row (Hidden for Pure Stockist if no commercial orders, shown for Admin/Seller/Billing) */}
       {session.activeRole !== UserRole.ESTOQUISTA && (

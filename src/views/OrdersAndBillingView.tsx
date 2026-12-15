@@ -428,7 +428,7 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
                           size="sm"
                           variant="outline"
                           onClick={() =>
-                            generateOrderPdf(
+                            void generateOrderPdf(
                               ord,
                               orderItems.filter((i) => i.orderId === ord.id)
                             )
@@ -710,7 +710,7 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => generateOrderPdf(activeOrderLive, selectedItems)}
+                    onClick={() => void generateOrderPdf(activeOrderLive, selectedItems)}
                   >
                     <FileText className="w-4 h-4" />
                     Baixar PDF

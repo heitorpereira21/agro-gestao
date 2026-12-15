@@ -28,6 +28,12 @@ const AUTHORIZED_WHATSAPP_ROLES = new Set<UserRole>([
   UserRole.ADMINISTRADOR,
 ]);
 
+/**
+ * Janela de correlação de conversa: uma nova mensagem do mesmo remetente,
+ * dentro desse intervalo, complementa a proposta que aguardava esclarecimento.
+ */
+const CLARIFICATION_WINDOW_MS = 30 * 60 * 1000;
+
 export class WebhookAuthError extends Error {
   public readonly statusCode = 401;
   constructor(message = 'Assinatura do webhook inválida ou ausente.') {
@@ -318,11 +324,33 @@ export class WhatsAppAudioIntakeService {
       transcriptionProviderName = transcription.provider;
     }
 
+    // 3c. Correlação de conversa: se a última proposta deste remetente aguarda
+    // esclarecimento, a nova mensagem complementa a MESMA proposta.
+    const clarificationTarget = senderDigits
+      ? await this.repository.findOpenClarificationBySender(
+          senderDigits,
+          CLARIFICATION_WINDOW_MS
+        )
+      : null;
+
+    if (clarificationTarget?.clarificationMessageIds?.includes(message.messageId)) {
+      return {
+        outcome: 'DUPLICATE_IGNORED',
+        httpStatus: 200,
+        messageId: message.messageId,
+        request: clarificationTarget,
+      };
+    }
+
+    const extractionSourceText = clarificationTarget
+      ? `${clarificationTarget.transcription}\n${transcriptionText}`.trim().slice(0, 4000)
+      : transcriptionText;
+
     // 4. Interpretar intenção com IA (texto ou transcrição). Nunca altera estoque diretamente.
     let extraction;
     try {
       extraction = await this.extractionProvider.extract({
-        transcription: transcriptionText,
+        transcription: extractionSourceText,
         catalogSummary: activeCatalog,
       });
       extractionModel = extraction.model;
@@ -376,9 +404,15 @@ export class WhatsAppAudioIntakeService {
 
       if (this.replyOnReceive && this.sendReply && message.senderPhone) {
         try {
+          const productRef =
+            validatedExtraction.matchedProduct?.name ??
+            (validatedExtraction.productQuery || '');
+          const replyText = productRef
+            ? `Recebi sua consulta sobre "${productRef}". Um administrador da Agro Real confirmará saldo e preço pelo sistema. Nenhum estoque foi alterado.`
+            : 'Recebi sua consulta. Um administrador da Agro Real responderá pelo sistema. Nenhum estoque foi alterado.';
           await this.sendReply(
             normalizePhoneDigits(message.senderPhone),
-            'Recebi sua consulta. Um administrador da Agro Real responderá pelo sistema. Nenhum estoque foi alterado.',
+            replyText.slice(0, 300),
             message.wahaChatId
           );
         } catch {
@@ -392,6 +426,66 @@ export class WhatsAppAudioIntakeService {
         messageId: message.messageId,
         reason: 'Consulta recebida; nenhuma proposta de estoque criada.',
       };
+    }
+
+    // 5b. Mesclar a mensagem na proposta que aguardava esclarecimento.
+    if (clarificationTarget) {
+      const hasUsableData =
+        validatedExtraction.matchedProduct !== null ||
+        validatedExtraction.quantity !== null ||
+        (validatedExtraction.validatedItems?.length ?? 0) > 0;
+      const nextStatus: StockRequestStatus = hasUsableData
+        ? 'PENDENTE_APROVACAO'
+        : 'NEEDS_CLARIFICATION';
+      const updatedAtIso = new Date().toISOString();
+
+      const updated = await this.repository.updateRequestFromClarification(
+        clarificationTarget.id,
+        {
+          transcription: extractionSourceText,
+          extractedData: validatedExtraction,
+          operation: validatedExtraction.operation,
+          status: nextStatus,
+          ambiguities: validatedExtraction.ambiguities,
+          clarificationMessageId: message.messageId,
+          updatedAtIso,
+        }
+      );
+
+      if (updated) {
+        await this.repository.appendAudit({
+          id: `waud_${crypto.randomUUID()}`,
+          createdAtIso: updatedAtIso,
+          eventType: 'CLARIFICATION_APPLIED',
+          requestId: updated.id,
+          messageId: message.messageId,
+          senderPhoneMasked: maskedPhone,
+          actorEmail: staffMember.email,
+          summary: `Esclarecimento do vendedor mesclado à proposta ${updated.id} (novo status ${nextStatus}).`,
+        });
+
+        if ((this.replyOnReceive || nextStatus === 'NEEDS_CLARIFICATION') && this.sendReply) {
+          try {
+            await this.sendReply(
+              senderDigits,
+              this.buildReceiveReplyText(validatedExtraction),
+              message.wahaChatId,
+              nextStatus === 'NEEDS_CLARIFICATION' ? 'clarification' : undefined
+            );
+          } catch {
+            // Resposta best-effort; a proposta já foi atualizada.
+          }
+        }
+
+        return {
+          outcome: 'CREATED',
+          httpStatus: 200,
+          messageId: message.messageId,
+          request: updated,
+        };
+      }
+      // Se a proposta deixou de aguardar esclarecimento durante o processamento,
+      // segue o fluxo normal criando uma nova solicitação abaixo.
     }
 
     // 6. Persistir proposta pendente (estoque somente é alterado após aprovação administrativa)

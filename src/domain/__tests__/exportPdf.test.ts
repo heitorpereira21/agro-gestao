@@ -71,15 +71,15 @@ const baseItem: OrderItem = {
 };
 
 describe('Exportação de PDFs com identidade Agro Real', () => {
-  it('gera PDF de pedido válido', () => {
-    const doc = buildOrderPdf(baseOrder, [baseItem]);
+  it('gera PDF de pedido válido', async () => {
+    const doc = await buildOrderPdf(baseOrder, [baseItem]);
     expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(1);
     const bytes = doc.output('arraybuffer').byteLength;
     expect(bytes).toBeGreaterThan(1000);
   });
 
-  it('gera relatório gerencial curto (poucas linhas)', () => {
-    const doc = buildManagerialReportPdf({
+  it('gera relatório gerencial curto (poucas linhas)', async () => {
+    const doc = await buildManagerialReportPdf({
       title: 'Posição de Estoque',
       periodLabel: 'Dezembro/2026',
       headers: ['Produto', 'Saldo'],
@@ -89,8 +89,8 @@ describe('Exportação de PDFs com identidade Agro Real', () => {
     expect(doc.getNumberOfPages()).toBe(1);
   });
 
-  it('gera relatório extenso com múltiplas páginas sem erro', () => {
-    const doc = buildManagerialReportPdf({
+  it('gera relatório extenso com múltiplas páginas sem erro', async () => {
+    const doc = await buildManagerialReportPdf({
       title: 'Extrato de Movimentações',
       periodLabel: 'Todo o histórico',
       headers: ['Produto', 'Quantidade'],
@@ -100,9 +100,9 @@ describe('Exportação de PDFs com identidade Agro Real', () => {
     expect(doc.getNumberOfPages()).toBeGreaterThan(1);
   });
 
-  it('mantém o resumo final dentro da página mesmo com tabela cheia', () => {
+  it('mantém o resumo final dentro da página mesmo com tabela cheia', async () => {
     // Linhas suficientes para terminar a tabela próxima ao fim da página.
-    const doc = buildManagerialReportPdf({
+    const doc = await buildManagerialReportPdf({
       title: 'Relatório com Resumo',
       periodLabel: 'Período de teste',
       headers: ['Produto', 'Quantidade'],
@@ -110,5 +110,38 @@ describe('Exportação de PDFs com identidade Agro Real', () => {
       summaryFooter: 'Resumo que não pode ser cortado',
     });
     expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(1);
+  });
+
+  it('desenha gráfico de barras no relatório gerencial sem erro', async () => {
+    const withChart = await buildManagerialReportPdf({
+      title: 'Solicitações WhatsApp',
+      periodLabel: 'Todas',
+      headers: ['Status', 'Quantidade'],
+      rows: [
+        ['Pendentes', 3],
+        ['Aprovadas', 5],
+        ['Rejeitadas', 1],
+      ],
+      chart: {
+        title: 'Propostas por status',
+        labels: ['Pendentes', 'Aprovadas', 'Rejeitadas'],
+        values: [3, 5, 1],
+      },
+    });
+    const withoutChart = await buildManagerialReportPdf({
+      title: 'Solicitações WhatsApp',
+      periodLabel: 'Todas',
+      headers: ['Status', 'Quantidade'],
+      rows: [
+        ['Pendentes', 3],
+        ['Aprovadas', 5],
+        ['Rejeitadas', 1],
+      ],
+    });
+    expect(withChart.getNumberOfPages()).toBeGreaterThanOrEqual(1);
+    // O gráfico desloca a tabela, portanto o conteúdo gerado é maior.
+    expect(withChart.output('arraybuffer').byteLength).toBeGreaterThan(
+      withoutChart.output('arraybuffer').byteLength
+    );
   });
 });

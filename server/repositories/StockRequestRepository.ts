@@ -56,6 +56,30 @@ export interface StockRequestRepository {
   }): Promise<void>;
   findRequestById(id: string): Promise<PendingStockRequest | null>;
   findRequestByMessageId(messageId: string): Promise<PendingStockRequest | null>;
+  /**
+   * Localiza a proposta mais recente em NEEDS_CLARIFICATION do mesmo remetente,
+   * dentro da janela de conversa, para correlacionar a nova mensagem.
+   */
+  findOpenClarificationBySender(
+    normalizedDigits: string,
+    withinMs: number
+  ): Promise<PendingStockRequest | null>;
+  /**
+   * Mescla uma nova mensagem em uma proposta existente que aguardava esclarecimento.
+   * Retorna null se a proposta não existir mais ou não estiver em NEEDS_CLARIFICATION.
+   */
+  updateRequestFromClarification(
+    id: string,
+    patch: {
+      transcription: string;
+      extractedData: PendingStockRequest['extractedData'];
+      operation: PendingStockRequest['operation'];
+      status: StockRequestStatus;
+      ambiguities: string[];
+      clarificationMessageId: string;
+      updatedAtIso: string;
+    }
+  ): Promise<PendingStockRequest | null>;
   createPendingRequestAtomic(
     request: PendingStockRequest
   ): Promise<CreatePendingRequestResult>;

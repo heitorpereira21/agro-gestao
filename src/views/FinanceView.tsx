@@ -1014,7 +1014,7 @@ export const FinanceView: React.FC = () => {
                 type="button"
                 size="sm"
                 onClick={() =>
-                  generateManagerialReportPdf({
+                  void generateManagerialReportPdf({
                     title: 'Demonstrativo de Atualização de Boleto em Atraso',
                     periodLabel: `Vencimento ${boletoDueDate} -> Cálculo ${boletoCalcDate}`,
                     headers: ['Descrição', 'Referência', 'Valor'],

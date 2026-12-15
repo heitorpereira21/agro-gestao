@@ -283,6 +283,35 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
         const failures = audits.filter((a) => failureEventTypes.has(a.eventType));
         const lastFailure = failures[0];
 
+        // Atividade por vendedor identificado (A-6 do dashboard).
+        const sellerMap = new Map<
+          string,
+          { sellerName: string; pending: number; approved: number; rejected: number; failed: number }
+        >();
+        for (const request of requests) {
+          const key = request.senderName || request.senderEmail || 'Não identificado';
+          const entry =
+            sellerMap.get(key) ??
+            { sellerName: key, pending: 0, approved: 0, rejected: 0, failed: 0 };
+          if (request.status === 'PENDENTE_APROVACAO' || request.status === 'NEEDS_CLARIFICATION') {
+            entry.pending += 1;
+          } else if (request.status === 'APROVADA') {
+            entry.approved += 1;
+          } else if (request.status === 'REJEITADA') {
+            entry.rejected += 1;
+          } else if (request.status === 'FAILED') {
+            entry.failed += 1;
+          }
+          sellerMap.set(key, entry);
+        }
+        const bySeller = Array.from(sellerMap.values())
+          .sort(
+            (a, b) =>
+              b.pending + b.approved + b.rejected + b.failed -
+              (a.pending + a.approved + a.rejected + a.failed)
+          )
+          .slice(0, 12);
+
         const diagnostic: WahaDiagnosticsSnapshot = {
           checkedAtIso: new Date().toISOString(),
           provider: deps.adapter.providerName,
@@ -316,6 +345,7 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
             unknownSenders: audits.filter(
               (a) => a.eventType === 'SENDER_UNAUTHORIZED'
             ).length,
+            bySeller,
           },
         };
 

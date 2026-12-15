@@ -535,6 +535,84 @@ describe('WhatsApp Intake — texto, falhas de IA/transcrição, desconhecidos e
     expect(stored?.status).toBe('PENDENTE_APROVACAO');
   });
 
+  it('correlaciona esclarecimento em múltiplas mensagens na mesma proposta (sem duplicar)', async () => {
+    let call = 0;
+    const sequencedExtraction = vi.fn(async () => {
+      call += 1;
+      const payload =
+        call === 1
+          ? {
+              operation: 'INDEFINIDA',
+              productQuery: '',
+              matchedProductId: null,
+              matchedProductCode: null,
+              quantity: null,
+              unit: null,
+              notes: '',
+              ambiguities: [],
+              missingInformation: ['Qual produto e quantidade?'],
+              confidence: 0.3,
+            }
+          : {
+              operation: 'SAIDA',
+              productQuery: 'milho',
+              matchedProductId: 'prod_milho',
+              matchedProductCode: 'AGRO-MILHO-60',
+              quantity: 5,
+              unit: 'saco',
+              notes: '',
+              ambiguities: [],
+              missingInformation: [],
+              confidence: 0.92,
+            };
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const ctx = await startIntakeServer({ openRouterFetch: sequencedExtraction });
+    servers.push(ctx.server);
+
+    // 1ª mensagem: incompleta -> NEEDS_CLARIFICATION
+    const first = await postWebhook(ctx.baseUrl, {
+      messageId: 'wamid.clar.001',
+      from: '34999887766',
+      text: 'Quero lançar uma movimentação de estoque.',
+    });
+    expect(first.status).toBe(202);
+    const firstBody = (await first.json()) as { requestId: string; status: string };
+    expect(firstBody.status).toBe('NEEDS_CLARIFICATION');
+
+    // 2ª mensagem do mesmo remetente: complementa a MESMA proposta
+    const second = await postWebhook(ctx.baseUrl, {
+      messageId: 'wamid.clar.002',
+      from: '34999887766',
+      text: 'São 5 sacos de milho, saída.',
+    });
+    expect(second.status).toBe(200);
+    const secondBody = (await second.json()) as { requestId?: string; outcome: string };
+    expect(secondBody.outcome).toBe('CREATED');
+    expect(secondBody.requestId).toBe(firstBody.requestId);
+
+    const stored = await ctx.repository.findRequestById(firstBody.requestId);
+    expect(stored?.status).toBe('PENDENTE_APROVACAO');
+    expect(stored?.clarificationMessageIds).toContain('wamid.clar.002');
+    expect(stored?.transcription).toContain('5 sacos de milho');
+    expect(await ctx.repository.listRequests()).toHaveLength(1);
+
+    // Replay da 2ª mensagem: duplicado, sem nova chamada de IA
+    const replay = await postWebhook(ctx.baseUrl, {
+      messageId: 'wamid.clar.002',
+      from: '34999887766',
+      text: 'São 5 sacos de milho, saída.',
+    });
+    const replayBody = (await replay.json()) as { outcome: string };
+    expect(replayBody.outcome).toBe('DUPLICATE_IGNORED');
+    expect(sequencedExtraction).toHaveBeenCalledTimes(2);
+    expect(await ctx.repository.listRequests()).toHaveLength(1);
+  });
+
   it('texto com produto não cadastrado gera NEEDS_DISAMBIGUATION', async () => {
     const openRouterNoMatch = vi.fn(async () =>
       new Response(

@@ -1866,7 +1866,7 @@ export const ReportsAndImportView: React.FC<ReportsAndImportViewProps> = ({ mode
             size="sm"
             disabled={activeReportData.rows.length === 0}
             onClick={() =>
-              generateManagerialReportPdf({
+              void generateManagerialReportPdf({
                 title: activeReportData.title,
                 periodLabel,
                 headers: activeReportData.headers,

@@ -142,6 +142,54 @@ export interface WhatsAppServerAuditEntry {
   summary: string;
 }
 
+export interface WhatsAppDiagnosticsSnapshot {
+  checkedAtIso: string;
+  provider: string;
+  apiConfigured: boolean;
+  apiAvailable: boolean;
+  sessionName: string;
+  sessionStatus: string;
+  connectedPhoneMasked?: string;
+  webhookConfigured: boolean;
+  webhookPublicUrl: string;
+  webhookSecretConfigured: boolean;
+  lastEventReceivedAtIso: string | null;
+  lastEventType: string | null;
+  lastFailureAtIso: string | null;
+  lastFailureReason: string | null;
+  metrics: {
+    totalReceived: number;
+    pending: number;
+    needsClarification: number;
+    approved: number;
+    rejected: number;
+    failed: number;
+    processing: number;
+    unknownSenders: number;
+    bySeller?: Array<{
+      sellerName: string;
+      pending: number;
+      approved: number;
+      rejected: number;
+      failed: number;
+    }>;
+  };
+  errorMessage?: string;
+}
+
+export async function fetchWhatsAppDiagnostics(
+  idToken: string
+): Promise<WhatsAppDiagnosticsSnapshot> {
+  const res = await fetch('/api/whatsapp/diagnostics', {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res, 'Não foi possível carregar o diagnóstico do WhatsApp');
+  }
+  return (await res.json()) as WhatsAppDiagnosticsSnapshot;
+}
+
 export interface ReferenceSyncPayload {
   staff: Array<{
     id: string;

@@ -612,7 +612,7 @@ export const WhatsAppStockReviewView: React.FC = () => {
             size="sm"
             disabled={requests.length === 0}
             onClick={() =>
-              generateManagerialReportPdf({
+              void generateManagerialReportPdf({
                 title: 'Solicitações de Estoque via WhatsApp',
                 periodLabel: 'Todas as solicitações carregadas',
                 headers: ['Recebido em', 'Vendedor', 'Tipo', 'Status', 'Produto/Itens', 'Qtd', 'Decisão'],
@@ -630,6 +630,17 @@ export const WhatsAppStockReviewView: React.FC = () => {
                     ? `${req.status} por ${req.reviewedByEmail ?? 'admin'}`
                     : 'Aguardando',
                 ]),
+                chart: {
+                  title: 'Propostas por status',
+                  labels: ['Pendentes', 'Esclarecimento', 'Aprovadas', 'Rejeitadas', 'Falhas'],
+                  values: [
+                    requests.filter((r) => r.status === 'PENDENTE_APROVACAO').length,
+                    requests.filter((r) => r.status === 'NEEDS_CLARIFICATION').length,
+                    requests.filter((r) => r.status === 'APROVADA').length,
+                    requests.filter((r) => r.status === 'REJEITADA').length,
+                    requests.filter((r) => r.status === 'FAILED').length,
+                  ],
+                },
                 summaryFooter: `Total: ${requests.length} solicitação(ões) · Pendentes: ${
                   requests.filter((r) => r.status === 'PENDENTE_APROVACAO').length
                 } · Aprovadas: ${requests.filter((r) => r.status === 'APROVADA').length} · Rejeitadas: ${

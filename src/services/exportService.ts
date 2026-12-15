@@ -16,26 +16,53 @@ import { BRAND_LOGO_SRC } from '../lib/mediaAssets';
 import { formatCurrency, formatDateTimeBR } from '../lib/utils';
 
 let cachedLogoDataUrl: string | null = null;
+let logoLoadPromise: Promise<string | null> | null = null;
 
-function preloadBrandLogoDataUrl(): void {
-  if (typeof window === 'undefined' || cachedLogoDataUrl !== null) return;
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth || 1600;
-      canvas.height = img.naturalHeight || 738;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0);
-        cachedLogoDataUrl = canvas.toDataURL('image/png');
+/** Tempo máximo aguardando a logo antes de gerar o PDF com fallback textual. */
+const LOGO_LOAD_TIMEOUT_MS = 3000;
+
+/**
+ * Carrega a logo oficial uma única vez e devolve o data URL (ou null).
+ * Garante que o PDF só é gerado depois da tentativa de carregamento,
+ * eliminando a inconsistência de documentos ora com logo, ora sem.
+ */
+function loadBrandLogoDataUrl(): Promise<string | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (cachedLogoDataUrl) return Promise.resolve(cachedLogoDataUrl);
+  if (logoLoadPromise) return logoLoadPromise;
+
+  logoLoadPromise = new Promise<string | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    const timer = window.setTimeout(() => resolve(null), LOGO_LOAD_TIMEOUT_MS);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || 1600;
+        canvas.height = img.naturalHeight || 738;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0);
+          cachedLogoDataUrl = canvas.toDataURL('image/png');
+        }
+      } catch {
+        // Fallback gracefully if canvas export fails
       }
-    } catch {
-      // Fallback gracefully if canvas export fails
-    }
-  };
-  img.src = BRAND_LOGO_SRC;
+      resolve(cachedLogoDataUrl);
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = BRAND_LOGO_SRC;
+  });
+
+  return logoLoadPromise;
+}
+
+export function preloadBrandLogoDataUrl(): void {
+  void loadBrandLogoDataUrl();
 }
 
 if (typeof window !== 'undefined') {
@@ -301,14 +328,15 @@ function drawPdfFooters(docPdf: jsPDF): void {
 /**
  * Builds the order mirror PDF without saving (testable in Node).
  */
-export function buildOrderPdf(order: Order, items: OrderItem[]): jsPDF {
+export async function buildOrderPdf(order: Order, items: OrderItem[]): Promise<jsPDF> {
+  const logoDataUrl = await loadBrandLogoDataUrl();
   const docPdf = new jsPDF();
-  const hasLogo = Boolean(cachedLogoDataUrl);
+  const hasLogo = Boolean(logoDataUrl);
   const textX = hasLogo ? 56 : 14;
 
-  if (cachedLogoDataUrl) {
+  if (logoDataUrl) {
     // Natural aspect ratio 1600x738 (~2.168:1) -> 38mm x 17.5mm
-    docPdf.addImage(cachedLogoDataUrl, 'PNG', 14, 11, 38, 17.5);
+    docPdf.addImage(logoDataUrl, 'PNG', 14, 11, 38, 17.5);
   }
 
   docPdf.setFontSize(12);
@@ -386,8 +414,15 @@ export function buildOrderPdf(order: Order, items: OrderItem[]): jsPDF {
   return docPdf;
 }
 
-export function generateOrderPdf(order: Order, items: OrderItem[]): void {
-  buildOrderPdf(order, items).save(`pedido_${order.orderNumber}.pdf`);
+export async function generateOrderPdf(order: Order, items: OrderItem[]): Promise<void> {
+  const doc = await buildOrderPdf(order, items);
+  doc.save(`pedido_${order.orderNumber}.pdf`);
+}
+
+export interface ManagerialReportChart {
+  title: string;
+  labels: string[];
+  values: number[];
 }
 
 export interface ManagerialReportParams {
@@ -396,18 +431,68 @@ export interface ManagerialReportParams {
   headers: string[];
   rows: (string | number)[][];
   summaryFooter?: string;
+  chart?: ManagerialReportChart;
+}
+
+/**
+ * Draws a compact horizontal bar chart with the Agro Real palette.
+ * Returns the Y coordinate immediately below the chart.
+ */
+function drawReportChart(
+  docPdf: jsPDF,
+  chart: ManagerialReportChart,
+  startY: number
+): number {
+  const items = chart.labels
+    .map((label, index) => ({ label, value: Number(chart.values[index]) || 0 }))
+    .slice(0, 8);
+
+  const maxValue = Math.max(1, ...items.map((i) => i.value));
+  const labelWidth = 42;
+  const barMaxWidth = 110;
+  const rowHeight = 7;
+  let y = startY;
+
+  docPdf.setFontSize(9.5);
+  docPdf.setTextColor(16, 62, 112);
+  docPdf.text(chart.title, 14, y);
+  y += 5;
+
+  const palette: Array<[number, number, number]> = [
+    [16, 62, 112],
+    [146, 20, 26],
+    [100, 116, 139],
+  ];
+
+  items.forEach((item, index) => {
+    const barWidth = Math.max(1, (item.value / maxValue) * barMaxWidth);
+    docPdf.setFontSize(8);
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text(item.label.slice(0, 28), 14, y + 3.6);
+    const color = palette[index % palette.length];
+    docPdf.setFillColor(color[0], color[1], color[2]);
+    docPdf.rect(14 + labelWidth, y, barWidth, 5, 'F');
+    docPdf.setTextColor(71, 85, 105);
+    docPdf.text(String(item.value), 14 + labelWidth + barWidth + 2, y + 3.6);
+    y += rowHeight;
+  });
+
+  return y + 2;
 }
 
 /**
  * Builds the managerial report PDF without saving (testable in Node).
  */
-export function buildManagerialReportPdf(params: ManagerialReportParams): jsPDF {
+export async function buildManagerialReportPdf(
+  params: ManagerialReportParams
+): Promise<jsPDF> {
+  const logoDataUrl = await loadBrandLogoDataUrl();
   const docPdf = new jsPDF();
-  const hasLogo = Boolean(cachedLogoDataUrl);
+  const hasLogo = Boolean(logoDataUrl);
   const textX = hasLogo ? 54 : 14;
 
-  if (cachedLogoDataUrl) {
-    docPdf.addImage(cachedLogoDataUrl, 'PNG', 14, 10, 36, 16.6);
+  if (logoDataUrl) {
+    docPdf.addImage(logoDataUrl, 'PNG', 14, 10, 36, 16.6);
   }
 
   docPdf.setFontSize(12);
@@ -431,13 +516,17 @@ export function buildManagerialReportPdf(params: ManagerialReportParams): jsPDF 
   docPdf.line(14, 32, 196, 32);
   docPdf.setLineWidth(0.2);
 
+  const contentStartY = params.chart
+    ? drawReportChart(docPdf, params.chart, 37) + 4
+    : 37;
+
   autoTable(docPdf, {
-    startY: 37,
+    startY: contentStartY,
     head: [params.headers],
     body: params.rows.map((r) => r.map((cell) => String(cell))),
     headStyles: { fillColor: [16, 62, 112] },
     styles: { fontSize: 8 },
-    margin: { top: 37, left: 14, right: 14, bottom: 18 },
+    margin: { top: contentStartY, left: 14, right: 14, bottom: 18 },
   });
 
   if (params.summaryFooter) {
@@ -458,8 +547,9 @@ export function buildManagerialReportPdf(params: ManagerialReportParams): jsPDF 
   return docPdf;
 }
 
-export function generateManagerialReportPdf(params: ManagerialReportParams): void {
-  buildManagerialReportPdf(params).save(
-    `relatorio_${params.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.pdf`
-  );
+export async function generateManagerialReportPdf(
+  params: ManagerialReportParams
+): Promise<void> {
+  const doc = await buildManagerialReportPdf(params);
+  doc.save(`relatorio_${params.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.pdf`);
 }

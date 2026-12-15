@@ -184,7 +184,75 @@ export class FileStockRequestRepository implements StockRequestRepository {
     messageId: string
   ): Promise<PendingStockRequest | null> {
     await this.ensureLoaded();
-    return this.state.requests.find((r) => r.messageId === messageId) ?? null;
+    // Inclui mensagens já consumidas como esclarecimento, garantindo idempotência
+    // mesmo depois que a proposta deixou o estado NEEDS_CLARIFICATION.
+    return (
+      this.state.requests.find(
+        (r) =>
+          r.messageId === messageId ||
+          (r.clarificationMessageIds ?? []).includes(messageId)
+      ) ?? null
+    );
+  }
+
+  public async findOpenClarificationBySender(
+    normalizedDigits: string,
+    withinMs: number
+  ): Promise<PendingStockRequest | null> {
+    await this.ensureLoaded();
+    const target = normalizePhoneDigits(normalizedDigits);
+    if (!target) return null;
+    const cutoff = Date.now() - Math.max(0, withinMs);
+
+    const candidates = this.state.requests
+      .filter((r) => {
+        if (r.status !== 'NEEDS_CLARIFICATION') return false;
+        if (normalizePhoneDigits(r.senderPhone) !== target) return false;
+        const updated = Date.parse(r.updatedAtIso);
+        return Number.isFinite(updated) && updated >= cutoff;
+      })
+      .sort((a, b) => (b.updatedAtIso ?? '').localeCompare(a.updatedAtIso ?? ''));
+
+    return candidates[0] ?? null;
+  }
+
+  public async updateRequestFromClarification(
+    id: string,
+    patch: {
+      transcription: string;
+      extractedData: PendingStockRequest['extractedData'];
+      operation: PendingStockRequest['operation'];
+      status: StockRequestStatus;
+      ambiguities: string[];
+      clarificationMessageId: string;
+      updatedAtIso: string;
+    }
+  ): Promise<PendingStockRequest | null> {
+    return this.runSerialized(async () => {
+      await this.ensureLoaded();
+      const idx = this.state.requests.findIndex((r) => r.id === id);
+      if (idx < 0) return null;
+      const current = this.state.requests[idx];
+      if (current.status !== 'NEEDS_CLARIFICATION') return null;
+
+      const knownIds = new Set(current.clarificationMessageIds ?? []);
+      knownIds.add(patch.clarificationMessageId);
+
+      const updated: PendingStockRequest = {
+        ...current,
+        transcription: patch.transcription,
+        extractedData: patch.extractedData,
+        operation: patch.operation,
+        status: patch.status,
+        validationStatus: patch.extractedData.validationStatus,
+        ambiguities: patch.ambiguities,
+        clarificationMessageIds: Array.from(knownIds),
+        updatedAtIso: patch.updatedAtIso,
+      };
+      this.state.requests[idx] = updated;
+      await this.persist();
+      return updated;
+    });
   }
 
   public async createPendingRequestAtomic(

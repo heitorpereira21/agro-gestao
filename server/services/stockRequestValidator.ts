@@ -249,9 +249,22 @@ export function validateExtractedStockRequest(
     extracted.ambiguities.map((a) => a.trim()).filter(Boolean)
   );
 
-  const intent: ProposalIntent =
+  let intent: ProposalIntent =
     extracted.intent ??
     ((extracted.items?.length ?? 0) > 0 ? 'PEDIDO' : 'MOVIMENTACAO_ESTOQUE');
+
+  // Nada utilizável na mensagem (operação indefinida, sem produto, quantidade ou itens):
+  // trata como INDEFINIDA para que o fluxo peça esclarecimento em vez de criar
+  // uma proposta pendente vazia.
+  if (
+    intent === 'MOVIMENTACAO_ESTOQUE' &&
+    extracted.operation === 'INDEFINIDA' &&
+    (extracted.items?.length ?? 0) === 0 &&
+    !extracted.productQuery.trim() &&
+    extracted.quantity === null
+  ) {
+    intent = 'INDEFINIDA';
+  }
 
   const validatedItems = validateOrderItems(extracted, catalog);
   if (intent === 'PEDIDO') {
