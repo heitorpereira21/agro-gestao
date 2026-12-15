@@ -41,6 +41,8 @@ export interface WhatsAppStockRequestRecord {
   validationStatus: WhatsAppValidationStatus;
   operation: WhatsAppOperationType;
   senderPhone: string;
+  senderPhoneE164?: string;
+  wahaChatId?: string;
   senderStaffId: string;
   senderName: string;
   senderEmail: string;
@@ -107,6 +109,8 @@ export interface ReferenceSyncPayload {
     name: string;
     email: string;
     phone: string;
+    whatsappPhoneE164?: string;
+    whatsappEnabled?: boolean;
     role: UserRole;
     active: boolean;
   }>;

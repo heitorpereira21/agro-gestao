@@ -8,6 +8,7 @@ import { maskPhoneNumber, SafeLogger } from '../config/logger';
 import {
   normalizePhoneDigits,
 } from '../repositories/FileStockRequestRepository';
+import { normalizePhoneToE164 } from '../utils/phone';
 import { StockRequestRepository } from '../repositories/StockRequestRepository';
 import {
   AuthorizedStaffRef,
@@ -119,7 +120,6 @@ export class WhatsAppAudioIntakeService {
     }
 
     const message = parsed.message;
-    const maskedPhone = maskPhoneNumber(message.senderPhone);
 
     // Coalesce concurrent requests with the exact same messageId before touching media or AI APIs
     const existingFlight = this.inFlightByMessageId.get(message.messageId);
@@ -133,7 +133,7 @@ export class WhatsAppAudioIntakeService {
       };
     }
 
-    const work = this.processSingleMessage(message, maskedPhone);
+    const work = this.processSingleMessage(message);
     this.inFlightByMessageId.set(message.messageId, work);
     try {
       return await work;
@@ -143,9 +143,10 @@ export class WhatsAppAudioIntakeService {
   }
 
   private async processSingleMessage(
-    message: NormalizedWebhookTextMessage | NormalizedWebhookAudioMessage,
-    maskedPhone: string
+    incomingMessage: NormalizedWebhookTextMessage | NormalizedWebhookAudioMessage
   ): Promise<IntakeExecutionResult> {
+    let message = incomingMessage;
+
     // 1. Check idempotency BEFORE downloading media or calling external AI models
     const duplicate = await this.repository.findRequestByMessageId(message.messageId);
     if (duplicate) {
@@ -154,7 +155,9 @@ export class WhatsAppAudioIntakeService {
         createdAtIso: new Date().toISOString(),
         eventType: 'DUPLICATE_MESSAGE_IGNORED',
         messageId: message.messageId,
-        senderPhoneMasked: maskedPhone,
+        senderPhoneMasked: message.senderPhone
+          ? maskPhoneNumber(message.senderPhone)
+          : undefined,
         summary: `Mensagem duplicada ${message.messageId} ignorada por idempotência.`,
       });
       this.logger.info('whatsapp_duplicate_ignored', {
@@ -169,15 +172,53 @@ export class WhatsAppAudioIntakeService {
       };
     }
 
+    if (!message.senderPhone && message.wahaChatId) {
+      try {
+        const resolvedPhone = await this.adapter.resolveSenderPhone?.(message.wahaChatId);
+        const normalizedPhone = resolvedPhone
+          ? normalizePhoneToE164(resolvedPhone)
+          : '';
+        if (normalizedPhone) {
+          message = { ...message, senderPhone: normalizedPhone };
+        } else {
+          this.logger.warn('whatsapp_lid_phone_unresolved', {
+            provider: message.provider,
+            session: message.sessionName,
+          });
+        }
+      } catch (error) {
+        this.logger.warn('whatsapp_lid_phone_lookup_failed', {
+          provider: message.provider,
+          session: message.sessionName,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        });
+      }
+    } else if (!message.senderPhone) {
+      this.logger.warn('whatsapp_sender_phone_unresolved', {
+        provider: message.provider,
+        session: message.sessionName,
+      });
+    }
+
+    const maskedPhone = message.senderPhone
+      ? maskPhoneNumber(message.senderPhone)
+      : '';
+
     // 2. Verify active authorized sender against staff_directory before processing media/AI
-    const staffMember = await this.repository.findStaffByPhone(
-      normalizePhoneDigits(message.senderPhone)
-    );
+    const senderDigits = message.senderPhone
+      ? normalizePhoneDigits(message.senderPhone)
+      : '';
+    const staffMember = senderDigits
+      ? await this.repository.findStaffByPhone(senderDigits)
+      : null;
     if (!staffMember || !staffMember.active || !AUTHORIZED_WHATSAPP_ROLES.has(staffMember.role)) {
       try {
         await this.repository.recordUnknownSender({
           messageId: message.messageId,
-          senderPhoneE164: message.senderPhone,
+          provider: message.provider,
+          sessionName: message.sessionName,
+          senderPhoneE164: message.senderPhone || undefined,
+          wahaChatId: message.wahaChatId,
           channel: message.channel ?? 'AUDIO',
           previewText:
             message.channel === 'TEXT' ? message.text : `Áudio (${message.audio.mimeType})`,
@@ -195,8 +236,8 @@ export class WhatsAppAudioIntakeService {
           'Mensagem bloqueada: remetente não cadastrado, inativo ou sem permissão operacional.',
       });
       this.logger.warn('whatsapp_sender_unauthorized', {
-        messageId: message.messageId,
-        senderPhone: message.senderPhone,
+        ...(message.senderPhone ? { messageId: message.messageId } : {}),
+        senderPhoneMasked: maskedPhone,
         channel: message.channel,
       });
       throw new UnauthorizedSenderError();
@@ -389,6 +430,10 @@ export class WhatsAppAudioIntakeService {
       validationStatus: 'NEEDS_DISAMBIGUATION',
       operation: 'INDEFINIDA',
       senderPhone: normalizePhoneDigits(message.senderPhone),
+      senderPhoneE164: message.senderPhone || undefined,
+      wahaChatId: message.wahaChatId,
+      sessionName: message.sessionName,
+      channel: message.channel,
       senderStaffId: staffMember.id,
       senderName: staffMember.name,
       senderEmail: staffMember.email,
@@ -470,6 +515,10 @@ export class WhatsAppAudioIntakeService {
       validationStatus: validatedExtraction.validationStatus,
       operation: validatedExtraction.operation,
       senderPhone: normalizePhoneDigits(message.senderPhone),
+      senderPhoneE164: message.senderPhone || undefined,
+      wahaChatId: message.wahaChatId,
+      sessionName: message.sessionName,
+      channel: message.channel,
       senderStaffId: staffMember.id,
       senderName: staffMember.name,
       senderEmail: staffMember.email,
@@ -523,7 +572,8 @@ export class WhatsAppAudioIntakeService {
       try {
         const sent = await this.sendReply(
           normalizePhoneDigits(message.senderPhone),
-          this.buildReceiveReplyText(validatedExtraction)
+          this.buildReceiveReplyText(validatedExtraction),
+          message.wahaChatId
         );
         await this.repository.appendAudit({
           id: `waud_${crypto.randomUUID()}`,

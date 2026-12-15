@@ -28,7 +28,9 @@ export interface NormalizedWebhookAudioMessage {
   provider: string;
   sessionName?: string;
   messageId: string;
+  // Empty while an incoming WAHA LID is waiting for provider-side phone resolution.
   senderPhone: string;
+  wahaChatId?: string;
   senderDisplayName?: string;
   receivedAtIso: string;
   audio: {
@@ -47,7 +49,9 @@ export interface NormalizedWebhookTextMessage {
   provider: string;
   sessionName?: string;
   messageId: string;
+  // Empty while an incoming WAHA LID is waiting for provider-side phone resolution.
   senderPhone: string;
+  wahaChatId?: string;
   senderDisplayName?: string;
   receivedAtIso: string;
   text: string;
@@ -202,6 +206,7 @@ export interface PendingStockRequest {
   operation: StockRequestOperation;
   senderPhone: string;
   senderPhoneE164?: string;
+  wahaChatId?: string;
   senderStaffId: string;
   senderName: string;
   senderEmail: string;
@@ -235,8 +240,9 @@ export interface UnknownSenderRecord {
   messageId: string;
   provider: string;
   sessionName?: string;
-  senderPhoneE164: string;
-  senderPhoneMasked: string;
+  senderPhoneE164?: string;
+  senderPhoneMasked?: string;
+  wahaChatId?: string;
   channel: MessageChannelKind;
   previewText: string;
   receivedAtIso: string;
@@ -272,7 +278,7 @@ export interface ServerAuditEntry {
 }
 
 export interface WhatsAppReplySender {
-  (toPhoneE164: string, text: string): Promise<boolean>;
+  (toPhoneE164: string, text: string, wahaChatId?: string): Promise<boolean>;
 }
 
 export interface IntakeExecutionResult {

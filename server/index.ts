@@ -66,13 +66,15 @@ export function bootstrapWhatsAppServer() {
 
   const sendReply = async (
     toPhoneE164: string,
-    text: string
+    text: string,
+    wahaChatId?: string
   ): Promise<boolean> => {
     if (!env.whatsappReplyEnabled) {
       return false;
     }
     const result = await adapter.sendTextMessage?.({
       toPhoneE164,
+      toChatId: wahaChatId,
       text,
     });
     if (!result?.sent) {

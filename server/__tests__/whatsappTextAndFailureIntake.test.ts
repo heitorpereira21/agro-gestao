@@ -5,9 +5,11 @@ import { OperationalClassification, UserRole } from '../../src/domain/types';
 import { OpenRouterExtractionProvider } from '../adapters/ai/OpenRouterExtractionProvider';
 import { OpenAiCompatibleTranscriptionProvider } from '../adapters/ai/TranscriptionProvider';
 import { HmacWebhookAdapter } from '../adapters/whatsapp/HmacWebhookAdapter';
+import { WahaAdapter } from '../adapters/whatsapp/WahaAdapter';
+import { WhatsAppAdapter } from '../adapters/whatsapp/WhatsAppAdapter';
 import { AudioValidationError } from '../adapters/whatsapp/mediaDownloadGuard';
 import { createWhatsAppAudioApp } from '../app';
-import { createSafeLogger } from '../config/logger';
+import { createSafeLogger, SafeLogger } from '../config/logger';
 import { FileStockRequestRepository } from '../repositories/FileStockRequestRepository';
 import {
   CommitStockApprovalInput,
@@ -71,13 +73,15 @@ async function startIntakeServer(options: {
   mediaFetch?: typeof fetch;
   sendReply?: (to: string, text: string) => Promise<boolean>;
   replyOnReceive?: boolean;
+  adapter?: WhatsAppAdapter;
+  logger?: SafeLogger;
 } = {}) {
   const repository = new FileStockRequestRepository(':memory:', {
     staff: [...STAFF],
     products: [...CATALOG],
   });
 
-  const adapter = new HmacWebhookAdapter({
+  const adapter = options.adapter ?? new HmacWebhookAdapter({
     webhookSecret: TEST_SECRET,
     allowedMediaHosts: ['cdn.whatsapp-provider.example.com'],
     maxAudioBytes: 1024 * 1024,
@@ -124,7 +128,7 @@ async function startIntakeServer(options: {
     transcriptionProvider,
     extractionProvider,
     repository,
-    logger: createSafeLogger(),
+    logger: options.logger ?? createSafeLogger(),
     sendReply: options.sendReply,
     replyOnReceive: options.replyOnReceive ?? false,
   });
@@ -161,7 +165,7 @@ async function startIntakeServer(options: {
     adapter,
     intakeService,
     repository,
-    logger: createSafeLogger(),
+    logger: options.logger ?? createSafeLogger(),
     allowedAdminEmails: ['hpff999@gmail.com'],
     stockGateway,
     verifyIdToken: async (token: string) => {
@@ -224,6 +228,130 @@ describe('WhatsApp Intake — texto, falhas de IA/transcrição, desconhecidos e
     expect(stored?.extractedData.matchedProduct?.internalCode).toBe('AGRO-MILHO-60');
     expect(stored?.extractedData.customerQuery).toBe('João');
     expect(ctx.transcriptionFetch).not.toHaveBeenCalled();
+  });
+
+  it('mensagem WAHA @c.us cria proposta com telefone real e chat ID original', async () => {
+    const wahaAdapter = new WahaAdapter({
+      baseUrl: 'http://waha.local:3000',
+      sessionName: 'agroreal',
+      webhookSecret: TEST_SECRET,
+      fetchImpl: vi.fn(async () => {
+        throw new Error('LID lookup should not run for @c.us messages.');
+      }),
+    });
+    const ctx = await startIntakeServer({ adapter: wahaAdapter });
+    servers.push(ctx.server);
+
+    const res = await postWebhook(ctx.baseUrl, {
+      event: 'message',
+      session: 'agroreal',
+      payload: {
+        id: 'wamid.waha.phone.001',
+        from: '5534999887766@c.us',
+        chatId: '5534999887766@c.us',
+        to: '5534000000000@c.us',
+        fromMe: false,
+        body: 'Saíram 5 sacos de milho.',
+      },
+    });
+
+    expect(res.status).toBe(202);
+    const stored = await ctx.repository.findRequestByMessageId('wamid.waha.phone.001');
+    expect(stored?.senderPhoneE164).toBe('+5534999887766');
+    expect(stored?.wahaChatId).toBe('5534999887766@c.us');
+  });
+
+  it('mensagem WAHA @lid resolve o PN antes de consultar remetente e preserva o chat ID', async () => {
+    const lid = '987654321012345@lid';
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ lid, pn: '5532999001122@c.us' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    const wahaAdapter = new WahaAdapter({
+      baseUrl: 'http://waha.local:3000',
+      sessionName: 'agroreal',
+      webhookSecret: TEST_SECRET,
+      apiKey: 'test-waha-key',
+      fetchImpl,
+    });
+    const ctx = await startIntakeServer({ adapter: wahaAdapter });
+    servers.push(ctx.server);
+    await ctx.repository.replaceReferenceData({
+      staff: [
+        {
+          ...STAFF[0],
+          whatsappPhoneE164: '+5532999001122',
+          whatsappEnabled: true,
+        },
+        ...STAFF.slice(1),
+      ],
+      products: [...CATALOG],
+    });
+
+    const res = await postWebhook(ctx.baseUrl, {
+      event: 'message',
+      session: 'agroreal',
+      payload: {
+        id: 'wamid.waha.lid.resolved',
+        from: lid,
+        chatId: lid,
+        to: '5534000000000@c.us',
+        fromMe: false,
+        body: 'Saíram 5 sacos de milho.',
+      },
+    });
+
+    expect(res.status).toBe(202);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const stored = await ctx.repository.findRequestByMessageId('wamid.waha.lid.resolved');
+    expect(stored?.senderPhoneE164).toBe('+5532999001122');
+    expect(stored?.wahaChatId).toBe(lid);
+  });
+
+  it('LID sem PN não é convertido em telefone nem associado por dígitos; fila mantém chat ID', async () => {
+    const lid = '5534999887766@lid';
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).includes('/lids/')) {
+        return new Response(JSON.stringify({ lid, pn: null }), { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    });
+    const wahaAdapter = new WahaAdapter({
+      baseUrl: 'http://waha.local:3000',
+      sessionName: 'agroreal',
+      webhookSecret: TEST_SECRET,
+      fetchImpl,
+    });
+    const logEntries: Record<string, unknown>[] = [];
+    const logger = createSafeLogger((_level, payload) => {
+      logEntries.push(payload);
+    });
+    const ctx = await startIntakeServer({ adapter: wahaAdapter, logger });
+    servers.push(ctx.server);
+
+    const res = await postWebhook(ctx.baseUrl, {
+      event: 'message',
+      session: 'agroreal',
+      payload: {
+        id: 'wamid.waha.lid.unknown',
+        from: lid,
+        chatId: lid,
+        to: '5534000000000@c.us',
+        fromMe: false,
+        body: 'Saíram 5 sacos de milho.',
+      },
+    });
+
+    expect(res.status).toBe(403);
+    expect(ctx.openRouterFetch).not.toHaveBeenCalled();
+    const unknowns = await ctx.repository.listUnknownSenders();
+    expect(unknowns).toHaveLength(1);
+    expect(unknowns[0].senderPhoneE164).toBeUndefined();
+    expect(unknowns[0].senderPhoneMasked).toBeUndefined();
+    expect(unknowns[0].wahaChatId).toBe(lid);
+    expect(JSON.stringify(logEntries)).not.toContain(lid);
   });
 
   it('falha na transcrição de áudio gera proposta FAILED com motivo (sem baixar estoque)', async () => {

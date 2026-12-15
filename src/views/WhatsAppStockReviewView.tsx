@@ -31,7 +31,7 @@ import {
   ROLE_LABELS,
   UserRole,
 } from '../domain/types';
-import { cn, formatDateTimeBR } from '../lib/utils';
+import { cn, formatBrazilianPhone, formatDateTimeBR } from '../lib/utils';
 import {
   fetchWhatsAppAudits,
   fetchWhatsAppRequests,
@@ -160,6 +160,8 @@ export const WhatsAppStockReviewView: React.FC = () => {
               name: s.name,
               email: s.email,
               phone: s.phone,
+              whatsappPhoneE164: s.whatsappPhoneE164 ?? '',
+              whatsappEnabled: Boolean(s.whatsappEnabled),
               role: s.role,
               active: s.active,
             })),
@@ -638,9 +640,15 @@ export const WhatsAppStockReviewView: React.FC = () => {
                           {ROLE_LABELS[req.senderRole] ?? req.senderRole}
                         </span>
                         <span className="text-slate-400">·</span>
-                        <span className="text-xs font-mono text-slate-500">
-                          {req.senderPhone}
-                        </span>
+                        {(req.senderPhoneE164 ||
+                          (!req.wahaChatId ? req.senderPhone : '')) && (
+                          <span className="text-xs font-mono text-slate-500">
+                            {formatBrazilianPhone(
+                              req.senderPhoneE164 ||
+                                (!req.wahaChatId ? req.senderPhone : '')
+                            )}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
                         Recebido em {formatDateTimeBR(req.receivedAtIso)} · ID{' '}

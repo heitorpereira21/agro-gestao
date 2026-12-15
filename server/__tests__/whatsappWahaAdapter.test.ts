@@ -28,6 +28,7 @@ function makeAdapter(overrides: {
 
 const serversToClose: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.useRealTimers();
   while (serversToClose.length > 0) {
     const close = serversToClose.pop();
     if (close) await close();
@@ -54,9 +55,55 @@ describe('WahaAdapter (WAHA WhatsApp HTTP API)', () => {
     if (result.kind === 'TEXT_MESSAGE') {
       expect(result.message.messageId).toBe('wamid.txt.001');
       expect(result.message.senderPhone).toBe('+5534999887766');
+      expect(result.message.wahaChatId).toBe('5534999887766@c.us');
       expect(result.message.senderDisplayName).toBe('Carlos Silva');
       expect(result.message.text).toBe('Saíram 5 sacos de milho para o cliente João.');
       expect(result.message.rawEventType).toBe('message');
+    }
+  });
+
+  it('parseWebhook: preserva LID sem convertê-lo em telefone', () => {
+    const adapter = makeAdapter();
+    const lid = '5534999887766@lid';
+    const result = adapter.parseWebhook({
+      event: 'message',
+      session: SESSION,
+      payload: {
+        id: 'wamid.lid.001',
+        from: lid,
+        to: '5534000000000@c.us',
+        chatId: lid,
+        participant: lid,
+        fromMe: false,
+        body: 'oi',
+      },
+    });
+
+    expect(result.kind).toBe('TEXT_MESSAGE');
+    if (result.kind === 'TEXT_MESSAGE') {
+      expect(result.message.senderPhone).toBe('');
+      expect(result.message.wahaChatId).toBe(lid);
+    }
+  });
+
+  it('parseWebhook: aceita PN @c.us explícito em chatId sem ler dígitos do LID', () => {
+    const adapter = makeAdapter();
+    const result = adapter.parseWebhook({
+      event: 'message',
+      session: SESSION,
+      payload: {
+        id: 'wamid.lid.pn.001',
+        from: '987654321012345@lid',
+        chatId: '5534999887766@c.us',
+        fromMe: false,
+        body: 'oi',
+      },
+    });
+
+    expect(result.kind).toBe('TEXT_MESSAGE');
+    if (result.kind === 'TEXT_MESSAGE') {
+      expect(result.message.senderPhone).toBe('+5534999887766');
+      expect(result.message.wahaChatId).toBe('5534999887766@c.us');
     }
   });
 
@@ -254,6 +301,81 @@ describe('WahaAdapter (WAHA WhatsApp HTTP API)', () => {
       chatId: '5534999887766@c.us',
       text: 'Recebemos sua solicitação de estoque.',
     });
+  });
+
+  it('resolveSenderPhone: resolve LID pela API oficial e envia API key', async () => {
+    const lid = '987654321012345@lid';
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      expect(String(input)).toBe(
+        `${BASE_URL}/api/${SESSION}/lids/${encodeURIComponent(lid)}`
+      );
+      expect(init?.headers).toMatchObject({ 'X-Api-Key': 'waha_api_key' });
+      return new Response(JSON.stringify({ lid, pn: '5534999887766@c.us' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const adapter = makeAdapter({ apiKey: 'waha_api_key', fetchImpl });
+
+    await expect(adapter.resolveSenderPhone(lid)).resolves.toBe('+5534999887766');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolveSenderPhone: consulta contato após PN nulo e cacheia o telefone resolvido', async () => {
+    const lid = '987654321012345@lid';
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ lid, pn: null }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ id: lid, number: '5534999887766', name: 'Contato' }),
+          { status: 200 }
+        )
+      );
+    const adapter = makeAdapter({ fetchImpl });
+
+    await expect(adapter.resolveSenderPhone(lid)).resolves.toBe('+5534999887766');
+    await expect(adapter.resolveSenderPhone(lid)).resolves.toBe('+5534999887766');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('resolveSenderPhone: não inventa telefone para PN nulo e tenta novamente após cache curto', async () => {
+    vi.useFakeTimers();
+    const lid = '5534999887766@lid';
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ lid, pn: null }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('', { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ lid, pn: '5534999887766@c.us' }), { status: 200 })
+      );
+    const adapter = makeAdapter({ fetchImpl });
+
+    await expect(adapter.resolveSenderPhone(lid)).resolves.toBeNull();
+    await expect(adapter.resolveSenderPhone(lid)).resolves.toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(15_001);
+    await expect(adapter.resolveSenderPhone(lid)).resolves.toBe('+5534999887766');
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('sendTextMessage: responde ao chat LID original sem reconstruí-lo pelo telefone', async () => {
+    let capturedBody: unknown;
+    const lid = '987654321012345@lid';
+    const adapter = makeAdapter({
+      fetchImpl: async (_input: string | URL | Request, init?: RequestInit) => {
+        capturedBody = JSON.parse(String(init?.body ?? '{}'));
+        return new Response(JSON.stringify({ id: 'wamid.out.lid' }), { status: 200 });
+      },
+    });
+
+    const result = await adapter.sendTextMessage({ toChatId: lid, text: 'Recebido.' });
+
+    expect(result.sent).toBe(true);
+    expect(capturedBody).toMatchObject({ chatId: lid });
   });
 
   it('sendTextMessage: falha silenciosamente quando WAHA não responde', async () => {

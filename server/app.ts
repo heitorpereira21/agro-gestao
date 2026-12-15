@@ -53,6 +53,8 @@ const referenceSyncSchema = z.object({
         name: z.string().trim().min(2).max(120),
         email: z.string().trim().email().max(160),
         phone: z.string().trim().max(32),
+        whatsappPhoneE164: z.string().trim().max(32).optional().default(''),
+        whatsappEnabled: z.boolean().optional().default(false),
         role: z.nativeEnum(UserRole),
         active: z.boolean(),
       })
@@ -78,7 +80,7 @@ const referenceSyncSchema = z.object({
 });
 
 export interface WhatsAppReplySender {
-  (toPhoneE164: string, text: string): Promise<boolean>;
+  (toPhoneE164: string, text: string, wahaChatId?: string): Promise<boolean>;
 }
 
 export interface CreateWhatsAppAudioAppDeps {
@@ -375,13 +377,17 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
         if (deps.sendReply && deps.whatsappReplyOnDecision) {
           try {
             const current = await deps.repository.findRequestById(requestId);
-            const targetPhone = current?.senderPhone;
-            if (targetPhone) {
+            const targetPhone = current?.senderPhoneE164 ?? current?.senderPhone;
+            if (current && targetPhone) {
               const decisionText =
                 parsed.data.decision === 'APROVADA'
                   ? `Sua solicitação de estoque foi aprovada pelo administrador.${result.stockMutated ? ' O estoque foi atualizado.' : ''}`
                   : 'Sua solicitação de estoque foi rejeitada pelo administrador. Não houve alteração no estoque.';
-              const sent = await deps.sendReply(targetPhone, decisionText);
+              const sent = await deps.sendReply(
+                targetPhone,
+                decisionText,
+                current.wahaChatId
+              );
               await deps.repository.appendAudit({
                 id: `waud_${crypto.randomUUID()}`,
                 createdAtIso: new Date().toISOString(),

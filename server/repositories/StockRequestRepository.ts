@@ -86,7 +86,10 @@ export interface StockRequestRepository {
    */
   recordUnknownSender(input: {
     messageId: string;
-    senderPhoneE164: string;
+    provider?: string;
+    sessionName?: string;
+    senderPhoneE164?: string;
+    wahaChatId?: string;
     channel: MessageChannelKind;
     previewText: string;
   }): Promise<UnknownSenderRecord>;

@@ -129,7 +129,13 @@ export class FileStockRequestRepository implements StockRequestRepository {
     return (
       this.state.staff.find((member) => {
         const memberDigits = normalizePhoneDigits(member.phone);
-        return Boolean(memberDigits) && memberDigits === target;
+        const whatsappDigits = member.whatsappEnabled
+          ? normalizePhoneDigits(member.whatsappPhoneE164 ?? '')
+          : '';
+        return (
+          (Boolean(memberDigits) && memberDigits === target) ||
+          (Boolean(whatsappDigits) && whatsappDigits === target)
+        );
       }) ?? null
     );
   }
@@ -330,7 +336,10 @@ export class FileStockRequestRepository implements StockRequestRepository {
 
   public async recordUnknownSender(input: {
     messageId: string;
-    senderPhoneE164: string;
+    provider?: string;
+    sessionName?: string;
+    senderPhoneE164?: string;
+    wahaChatId?: string;
     channel: MessageChannelKind;
     previewText: string;
   }): Promise<UnknownSenderRecord> {
@@ -346,9 +355,13 @@ export class FileStockRequestRepository implements StockRequestRepository {
       const record: UnknownSenderRecord = {
         id: `unk_${crypto.randomUUID()}`,
         messageId: input.messageId,
-        provider: 'whatsapp', // será sobrescrito pelo adaptador quando disponível
+        provider: input.provider ?? 'whatsapp',
+        sessionName: input.sessionName,
         senderPhoneE164: input.senderPhoneE164,
-        senderPhoneMasked: maskE164Phone(input.senderPhoneE164),
+        senderPhoneMasked: input.senderPhoneE164
+          ? maskE164Phone(input.senderPhoneE164)
+          : undefined,
+        wahaChatId: input.wahaChatId,
         channel: input.channel,
         previewText: sanitizePreviewText(input.previewText),
         receivedAtIso: nowIso,

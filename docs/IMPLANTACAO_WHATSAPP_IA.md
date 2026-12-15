@@ -6,7 +6,7 @@ O fluxo final é:
 
 1. Um vendedor envia texto ou áudio pelo WhatsApp para o **número único da empresa**.
 2. O WAHA recebe a mensagem e dispara o webhook no backend.
-3. O backend identifica o vendedor pelo telefone, transcreve áudio (se houver) e interpreta a intenção via OpenRouter (IA).
+3. O backend resolve o remetente (`@c.us` ou `@lid`) e identifica o vendedor pelo telefone, transcreve áudio (se houver) e interpreta a intenção via OpenRouter (IA).
 4. Uma **proposta pendente** é criada no banco — o estoque **não** é alterado ainda.
 5. O administrador revisa e aprova ou rejeita pela tela do sistema.
 6. Somente após aprovação o estoque é atualizado, com trilha de auditoria completa.
@@ -79,6 +79,14 @@ O script preserva `waha.env` quando já existe, protege a API com chave, vincula
 5. Aguarde o status ficar `WORKING`. `SCAN_QR_CODE` significa que ainda não está conectado.
 
 > **Dica:** Esse número de celular será o **número único da empresa**. Os vendedores enviarão mensagens para esse número a partir de seus próprios celulares. O sistema identifica cada vendedor pelo número de origem (`from`), não pelo número da empresa.
+
+### Identificação de remetentes `@lid`
+
+O WhatsApp pode enviar `payload.from` como um identificador `@lid`, em vez de um número `@c.us`. O backend consulta `GET /api/{session}/lids/{lid}` e, se necessário, o contato WAHA por ID exato. O número só é aceito quando retornado pela API como PN/contato; os dígitos do LID nunca são tratados como telefone.
+
+As propostas guardam separadamente o telefone resolvido (`senderPhoneE164`) e o chat ID original do WAHA (`wahaChatId`), usado para responder à conversa. Quando WAHA não consegue revelar o PN, o remetente fica na fila de desconhecidos sem telefone inventado; a busca pode ser repetida após o cache curto expirar. O backend compara telefones resolvidos com os registros de equipe sincronizados a partir do Firestore.
+
+Os endpoints e exemplos de `from`, `chatId`, `to`, `participant` e LID estão na [documentação oficial WAHA de mensagens recebidas](https://waha.devlike.pro/docs/how-to/receive-messages/) e na [API de contatos/LIDs](https://waha.devlike.pro/docs/how-to/contacts/).
 
 ---
 

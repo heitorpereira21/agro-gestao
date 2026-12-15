@@ -61,6 +61,20 @@ export function formatNumberBR(value: number): string {
   return new Intl.NumberFormat('pt-BR').format(value);
 }
 
+export function formatBrazilianPhone(raw: string): string {
+  const trimmed = raw.trim();
+  const digits = trimmed.replace(/\D/g, '');
+  const hasBrazilCountryCode =
+    digits.startsWith('55') && (digits.length === 12 || digits.length === 13);
+  const national = hasBrazilCountryCode ? digits.slice(2) : digits;
+  if (national.length !== 10 && national.length !== 11) return trimmed;
+
+  const areaCode = national.slice(0, 2);
+  const subscriber = national.slice(2);
+  const splitAt = subscriber.length === 9 ? 5 : 4;
+  return `+55 (${areaCode}) ${subscriber.slice(0, splitAt)}-${subscriber.slice(splitAt)}`;
+}
+
 export function formatDateTimeBR(value: unknown): string {
   const date = toValidDate(value);
   if (!date) return '—';

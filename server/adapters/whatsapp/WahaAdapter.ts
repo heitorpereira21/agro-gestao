@@ -84,6 +84,33 @@ function isIgnoredChatJid(jid: string): boolean {
   );
 }
 
+function isDirectChatJid(jid: string): boolean {
+  return /^\d+(?::\d+)?@(lid|c\.us|s\.whatsapp\.net)$/i.test(jid.trim());
+}
+
+function isLidJid(jid: string): boolean {
+  return /^\d+@lid$/i.test(jid.trim());
+}
+
+function phoneFromPn(value: unknown): string | null {
+  if (typeof value !== 'string' || !/@c\.us$/i.test(value.trim())) return null;
+  return normalizePhoneToE164(value);
+}
+
+function phoneFromContact(value: unknown, requestedLid: string): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const contact = value as Record<string, unknown>;
+  const id = typeof contact.id === 'string' ? contact.id.trim() : '';
+  const phoneId = phoneFromPn(id);
+  if (phoneId) return phoneId;
+
+  // The number field is trusted only on the exact WAHA contact response for this LID.
+  if (id === requestedLid && typeof contact.number === 'string') {
+    return normalizePhoneToE164(contact.number);
+  }
+  return null;
+}
+
 function parseTimestampIso(ts: unknown): string {
   if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
     // WAHA payload.timestamp is Unix seconds; webhook top-level timestamp may be ms
@@ -126,6 +153,10 @@ export class WahaAdapter implements WhatsAppAdapter {
   private readonly reconnectAttempts: number;
   private readonly fetchImpl: typeof fetch;
   private readonly dnsLookup?: DnsLookupFn;
+  private readonly lidPhoneCache = new Map<
+    string,
+    { phoneE164: string | null; expiresAt: number }
+  >();
 
   constructor(options: WahaAdapterOptions) {
     this.providerName = options.providerName ?? 'waha';
@@ -229,13 +260,26 @@ export class WahaAdapter implements WhatsAppAdapter {
     }
 
     const rawFrom = typeof msgPayload.from === 'string' ? msgPayload.from.trim() : '';
+    const rawChatId = typeof msgPayload.chatId === 'string' ? msgPayload.chatId.trim() : '';
     if (isIgnoredChatJid(rawFrom)) {
       return { kind: 'IGNORED', reason: 'Mensagem de grupo, status ou transmissão ignorada.' };
     }
+    if (rawChatId && isIgnoredChatJid(rawChatId)) {
+      return { kind: 'IGNORED', reason: 'Mensagem de grupo, status ou transmissão ignorada.' };
+    }
 
-    const senderPhone = normalizePhoneToE164(rawFrom);
+    // WAHA uses `from` for the sender; `to` is the recipient and `participant` is group context.
+    // Never interpret the numeric portion of an @lid as a phone number.
+    const senderPhone = isLidJid(rawFrom)
+      ? phoneFromPn(rawChatId) ?? ''
+      : normalizePhoneToE164(rawFrom);
+    const wahaChatId = isDirectChatJid(rawChatId)
+      ? rawChatId
+      : isDirectChatJid(rawFrom)
+        ? rawFrom
+        : undefined;
     const messageId = typeof msgPayload.id === 'string' ? msgPayload.id.trim() : '';
-    if (!senderPhone || !messageId) {
+    if ((!senderPhone && !isLidJid(rawFrom)) || !messageId) {
       return { kind: 'IGNORED', reason: 'Identificador da mensagem ou telefone E.164 inválido.' };
     }
 
@@ -281,6 +325,7 @@ export class WahaAdapter implements WhatsAppAdapter {
         sessionName: session,
         messageId,
         senderPhone,
+        wahaChatId,
         senderDisplayName,
         receivedAtIso,
         audio: {
@@ -311,6 +356,7 @@ export class WahaAdapter implements WhatsAppAdapter {
       sessionName: session,
       messageId,
       senderPhone,
+      wahaChatId,
       senderDisplayName,
       receivedAtIso,
       text: bodyText,
@@ -318,6 +364,75 @@ export class WahaAdapter implements WhatsAppAdapter {
     };
 
     return { kind: 'TEXT_MESSAGE', message: textMessage };
+  }
+
+  public async resolveSenderPhone(wahaChatId: string): Promise<string | null> {
+    const lid = wahaChatId.trim();
+    if (!isLidJid(lid)) return null;
+
+    const cached = this.lidPhoneCache.get(lid);
+    if (cached && cached.expiresAt > Date.now()) return cached.phoneE164;
+    if (!this.baseUrl) {
+      throw new Error('WAHA_BASE_URL is not configured for LID resolution.');
+    }
+
+    const headers: Record<string, string> = {};
+    if (this.apiKey) headers['X-Api-Key'] = this.apiKey;
+
+    const fetchJson = async (url: string): Promise<unknown | null> => {
+      const response = await this.fetchImpl(url, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(this.requestTimeoutMs),
+      });
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(`WAHA returned HTTP ${response.status} during sender lookup.`);
+      }
+      try {
+        return await response.json();
+      } catch {
+        throw new Error('WAHA returned an invalid sender lookup response.');
+      }
+    };
+
+    let lidLookupError: unknown;
+    try {
+      const lidResult = await fetchJson(
+        `${this.baseUrl}/api/${encodeURIComponent(this.sessionName)}/lids/${encodeURIComponent(lid)}`
+      );
+      if (lidResult && typeof lidResult === 'object' && !Array.isArray(lidResult)) {
+        const phoneE164 = phoneFromPn((lidResult as Record<string, unknown>).pn);
+        if (phoneE164) {
+          this.cacheLidPhone(lid, phoneE164, 60 * 60 * 1000);
+          return phoneE164;
+        }
+      }
+    } catch (error) {
+      lidLookupError = error;
+    }
+
+    const contactUrl = new URL(`${this.baseUrl}/api/contacts`);
+    contactUrl.searchParams.set('contactId', lid);
+    contactUrl.searchParams.set('session', this.sessionName);
+    const contactResult = await fetchJson(contactUrl.toString());
+    const contactPhone = phoneFromContact(contactResult, lid);
+    if (contactPhone) {
+      this.cacheLidPhone(lid, contactPhone, 60 * 60 * 1000);
+      return contactPhone;
+    }
+
+    if (lidLookupError) throw lidLookupError;
+    this.cacheLidPhone(lid, null, 15 * 1000);
+    return null;
+  }
+
+  private cacheLidPhone(lid: string, phoneE164: string | null, ttlMs: number): void {
+    if (this.lidPhoneCache.size >= 500 && !this.lidPhoneCache.has(lid)) {
+      const oldestKey = this.lidPhoneCache.keys().next().value;
+      if (oldestKey) this.lidPhoneCache.delete(oldestKey);
+    }
+    this.lidPhoneCache.set(lid, { phoneE164, expiresAt: Date.now() + ttlMs });
   }
 
   public async fetchAudioBuffer(
@@ -442,11 +557,20 @@ export class WahaAdapter implements WhatsAppAdapter {
       return { sent: false, reason: 'WAHA_BASE_URL não configurada.' };
     }
 
-    const e164 = normalizePhoneToE164(input.toPhoneE164);
-    if (!e164) {
-      return { sent: false, reason: 'Telefone de destino inválido.' };
+    let chatId = '';
+    if (input.toChatId) {
+      const target = input.toChatId.trim();
+      if (!isDirectChatJid(target)) {
+        return { sent: false, reason: 'Identificador de conversa WAHA inválido.' };
+      }
+      chatId = target.replace(/:\d+@/, '@').replace(/@s\.whatsapp\.net$/i, '@c.us');
+    } else {
+      const e164 = normalizePhoneToE164(input.toPhoneE164 ?? '');
+      if (!e164) {
+        return { sent: false, reason: 'Telefone de destino inválido.' };
+      }
+      chatId = `${e164.slice(1)}@c.us`;
     }
-    const chatId = `${e164.slice(1)}@c.us`;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };

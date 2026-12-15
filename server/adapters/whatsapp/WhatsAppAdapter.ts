@@ -15,7 +15,8 @@ export interface DownloadedAudioMedia {
 }
 
 export interface WhatsAppSendTextInput {
-  toPhoneE164: string;
+  toPhoneE164?: string;
+  toChatId?: string;
   text: string;
   replyToMessageId?: string;
 }
@@ -45,6 +46,7 @@ export interface WhatsAppAdapter {
   readonly providerName: string;
   verifyAuthenticity(input: WebhookAuthenticityInput): boolean;
   parseWebhook(payload: unknown): ParsedWebhookResult;
+  resolveSenderPhone?(wahaChatId: string): Promise<string | null>;
   fetchAudioBuffer(message: NormalizedWebhookAudioMessage): Promise<DownloadedAudioMedia>;
   sendTextMessage?(input: WhatsAppSendTextInput): Promise<WhatsAppSendTextResult>;
   checkDiagnostics?(): Promise<WhatsAppConnectionDiagnostics>;
