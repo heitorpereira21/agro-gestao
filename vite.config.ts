@@ -17,6 +17,13 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      // Permite hosts remotos (ex: túnel cloudflared/ngrok) acessarem o servidor local
+      allowedHosts: [
+        'recognised-heroes-listen-sip.trycloudflare.com',
+        'targets-charity-day-welcome.trycloudflare.com',
+        'localhost',
+        '127.0.0.1',
+      ],
     },
   };
 });

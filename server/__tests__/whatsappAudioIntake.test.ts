@@ -309,6 +309,31 @@ describe('WhatsApp Audio Intake Architecture & Security', () => {
     expect(audits[0]?.eventType).toBe('WEBHOOK_AUTH_REJECTED');
   });
 
+  it('rejeita JSON malformado autenticado com 400 e mantém 401 para payload sem autenticação', async () => {
+    const ctx = await startTestServer();
+    serversToClose.push(ctx.server);
+    const malformedBody = Buffer.from('{"event":');
+
+    const authenticated = await fetch(`${ctx.baseUrl}/api/webhooks/whatsapp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-whatsapp-signature': signWebhookBody(malformedBody),
+      },
+      body: malformedBody,
+    });
+    expect(authenticated.status).toBe(400);
+
+    const unauthenticated = await fetch(`${ctx.baseUrl}/api/webhooks/whatsapp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: malformedBody,
+    });
+    expect(unauthenticated.status).toBe(401);
+    expect(ctx.transcriptionFetch).not.toHaveBeenCalled();
+    expect(ctx.openRouterFetch).not.toHaveBeenCalled();
+  });
+
   it('bloqueia remetente não cadastrado, inativo ou sem permissão operacional (403) antes da IA', async () => {
     const ctx = await startTestServer();
     serversToClose.push(ctx.server);

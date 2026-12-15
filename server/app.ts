@@ -151,20 +151,29 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
         }
 
         // Always verify authenticity BEFORE rejecting invalid JSON payloads so unauthenticated probes get 401
-        if (jsonParseFailed) {
-          const authentic = deps.adapter.verifyAuthenticity({
-            headers: req.headers,
-            rawBody,
+        const authentic = deps.adapter.verifyAuthenticity({
+          headers: req.headers,
+          rawBody,
+        });
+
+        if (!authentic) {
+          deps.logger.warn('whatsapp_webhook_auth_failed', {
+            provider: deps.adapter.providerName,
+            headerNames: Object.keys(req.headers).sort(),
+            contentType: req.headers['content-type'],
+            bodyLength: rawBody.byteLength,
           });
-          if (!authentic) {
-            await deps.repository.appendAudit({
-              id: `waud_${crypto.randomUUID()}`,
-              createdAtIso: new Date().toISOString(),
-              eventType: 'WEBHOOK_AUTH_REJECTED',
-              summary: `Webhook rejeitado por falha na validação de autenticidade (${deps.adapter.providerName}).`,
-            });
-            throw new WebhookAuthError();
-          }
+
+          await deps.repository.appendAudit({
+            id: `waud_${crypto.randomUUID()}`,
+            createdAtIso: new Date().toISOString(),
+            eventType: 'WEBHOOK_AUTH_REJECTED',
+            summary: `Webhook rejeitado por falha na validação de autenticidade (${deps.adapter.providerName}).`,
+          });
+          throw new WebhookAuthError();
+        }
+
+        if (jsonParseFailed) {
           res.status(400).json({ error: 'Corpo JSON do webhook inválido.' });
           return;
         }

@@ -79,7 +79,15 @@ export function createFirebaseAdminAuthMiddleware(options: {
         staffMember.active &&
         staffMember.role === UserRole.ADMINISTRADOR;
 
-      if (hasStaffOverrideBlock || (!isBootstrappedAllowlisted && !isDirectoryAdmin)) {
+      // A allowlist do .env (ADMIN_ALLOWED_EMAILS) sempre concede acesso,
+      // independente de cadastro no staff_directory. Isso permite bootstrap
+      // do primeiro administrador mesmo antes de implantar regras do Firestore.
+      const isAdminByAllowlist = isBootstrappedAllowlisted;
+
+      if (
+        (!isAdminByAllowlist && !isDirectoryAdmin) ||
+        (!isAdminByAllowlist && hasStaffOverrideBlock)
+      ) {
         if (options.repository) {
           await options.repository.appendAudit({
             id: `waud_${crypto.randomUUID()}`,
