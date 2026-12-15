@@ -2,10 +2,12 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 
 export const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/flac',
   'audio/ogg',
   'audio/opus',
   'audio/mpeg',
   'audio/mp3',
+  'audio/mpga',
   'audio/mp4',
   'audio/m4a',
   'audio/x-m4a',

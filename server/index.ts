@@ -3,7 +3,7 @@ import express from 'express';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { OpenRouterExtractionProvider } from './adapters/ai/OpenRouterExtractionProvider';
-import { OpenAiCompatibleTranscriptionProvider } from './adapters/ai/TranscriptionProvider';
+import { createConfiguredTranscriptionProvider } from './adapters/ai/TranscriptionProvider';
 import { HmacWebhookAdapter } from './adapters/whatsapp/HmacWebhookAdapter';
 import { WahaAdapter } from './adapters/whatsapp/WahaAdapter';
 import { WhatsAppAdapter } from './adapters/whatsapp/WhatsAppAdapter';
@@ -51,12 +51,23 @@ function buildWhatsAppAdapter(
 export function bootstrapWhatsAppServer() {
   const env = loadServerEnv();
   const logger = createSafeLogger();
+  if (env.transcriptionProvider === 'groq' && !env.groqApiKey.trim()) {
+    logger.warn('transcription_provider_unconfigured', {
+      provider: 'groq',
+      missingVariable: 'GROQ_API_KEY',
+    });
+  }
   const repository = new FileStockRequestRepository(env.stockRequestsStorePath);
   const adapter = buildWhatsAppAdapter(env, logger);
-  const transcriptionProvider = new OpenAiCompatibleTranscriptionProvider({
-    apiUrl: env.transcriptionApiUrl,
-    apiKey: env.transcriptionApiKey,
-    model: env.transcriptionModel,
+  const transcriptionProvider = createConfiguredTranscriptionProvider({
+    mode: env.transcriptionProvider,
+    transcriptionApiUrl: env.transcriptionApiUrl,
+    transcriptionApiKey: env.transcriptionApiKey,
+    transcriptionModel: env.transcriptionModel,
+    groqApiKey: env.groqApiKey,
+    geminiApiKey: env.geminiApiKey,
+    geminiModel: env.geminiTranscriptionModel,
+    timeoutMs: env.transcriptionTimeoutMs,
   });
   const extractionProvider = new OpenRouterExtractionProvider({
     apiKey: env.openRouterApiKey,

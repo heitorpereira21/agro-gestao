@@ -149,12 +149,12 @@ OPENROUTER_MODEL="google/gemini-2.5-flash"
 OPENROUTER_TIMEOUT_MS="25000"
 OPENROUTER_MAX_RETRIES="2"
 
-# Transcrição de áudio (OpenAI Whisper compatível ou Gemini)
-TRANSCRIPTION_PROVIDER="auto"
-TRANSCRIPTION_API_URL="https://api.openai.com/v1/audio/transcriptions"
-TRANSCRIPTION_API_KEY="sua_chave_transcricao"
-TRANSCRIPTION_MODEL="whisper-1"
+# Transcrição de áudio (Groq Speech-to-Text)
+TRANSCRIPTION_PROVIDER="groq"
+GROQ_API_KEY="sua_chave_groq"
+TRANSCRIPTION_MODEL="whisper-large-v3-turbo"
 TRANSCRIPTION_TIMEOUT_MS="25000"
+# Alternativa: TRANSCRIPTION_PROVIDER="gemini" com a chave abaixo
 GEMINI_API_KEY="sua_chave_gemini"
 GEMINI_TRANSCRIPTION_MODEL="gemini-2.5-flash"
 
@@ -182,7 +182,8 @@ ALLOW_ADMIN_SELF_APPROVAL="false"
 ### Como obter as chaves
 
 - **OpenRouter**: cadastre-se em https://openrouter.ai, crie uma chave de API e adicione créditos. O modelo padrão é `google/gemini-2.5-flash`, mas você pode trocar por outro apenas alterando `OPENROUTER_MODEL`.
-- **Transcrição**: OpenAI Whisper (https://platform.openai.com) ou Groq (https://groq.com) oferecem APIs compatíveis. Se preferir Gemini, defina `TRANSCRIPTION_PROVIDER=gemini` e `GEMINI_API_KEY`.
+- **Groq Speech-to-Text**: crie uma chave em https://console.groq.com/keys e salve-a como `GROQ_API_KEY` no `.env` do backend. A URL é `https://api.groq.com/openai/v1/audio/transcriptions`; o modelo inicial é `whisper-large-v3-turbo`. Não compartilhe nem use a chave em variáveis `VITE_`.
+- **Transcrição alternativa**: para Gemini, defina `TRANSCRIPTION_PROVIDER=gemini` e `GEMINI_API_KEY`. Endpoints OpenAI-compatible legados usam `TRANSCRIPTION_PROVIDER=openai`, `TRANSCRIPTION_API_URL` e `TRANSCRIPTION_API_KEY`.
 
 ---
 
@@ -313,11 +314,12 @@ curl -H "Authorization: Bearer <ID_TOKEN>" \
 - Telefones são máscados nos logs.
 - Cada mensagem recebida gera um registro de auditoria (`appendAudit`).
 - Falhas de transcrição e IA geram propostas com status `FAILED` — o estoque nunca é alterado sem aprovação.
+- HTTP 402 no serviço de transcrição indica cobrança/créditos ou limite de gasto do provedor; o backend registra a categoria sem expor o corpo da resposta nem credenciais.
 
 ### Custos da IA
 
 - OpenRouter: paga por token de entrada/saída. Use modelo leve (`google/gemini-2.5-flash`) e defina `OPENROUTER_MAX_RETRIES` baixo para controlar custos.
-- Transcrição: paga por duração do áudio. Limite `MAX_AUDIO_DURATION_SECONDS` (padrão 300s) e `MAX_AUDIO_BYTES` (padrão 10 MB).
+- Groq Speech-to-Text: a página do modelo lista US$ 0,04 por hora e mínimo faturável de 10 segundos; a documentação informa 25 MB no free tier e 100 MB no Developer tier. Este app limita a 10 MiB por padrão e a no máximo 25.000.000 bytes. Os limites exatos da organização devem ser confirmados no Console → Limits; veja a [documentação de speech-to-text](https://console.groq.com/docs/speech-to-text), [rate limits](https://console.groq.com/docs/rate-limits) e [modelo](https://console.groq.com/docs/model/whisper-large-v3-turbo).
 
 ---
 

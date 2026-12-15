@@ -26,15 +26,16 @@ const serverEnvSchema = z.object({
   OPENROUTER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(25000),
   OPENROUTER_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
 
-  TRANSCRIPTION_PROVIDER: z.enum(['auto', 'openai', 'gemini']).default('auto'),
+  TRANSCRIPTION_PROVIDER: z.enum(['auto', 'openai', 'gemini', 'groq']).default('groq'),
   TRANSCRIPTION_API_URL: z.string().trim().default(''),
   TRANSCRIPTION_API_KEY: z.string().default(''),
-  TRANSCRIPTION_MODEL: z.string().trim().default('whisper-1'),
+  TRANSCRIPTION_MODEL: z.string().trim().default(''),
   TRANSCRIPTION_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(25000),
+  GROQ_API_KEY: z.string().default(''),
   GEMINI_API_KEY: z.string().default(''),
   GEMINI_TRANSCRIPTION_MODEL: z.string().trim().default('gemini-2.5-flash'),
 
-  MAX_AUDIO_BYTES: z.coerce.number().int().min(1024).max(25 * 1024 * 1024).default(10 * 1024 * 1024),
+  MAX_AUDIO_BYTES: z.coerce.number().int().min(1024).max(25_000_000).default(10 * 1024 * 1024),
   MAX_AUDIO_DURATION_SECONDS: z.coerce.number().int().min(5).max(1800).default(300),
   MAX_TEXT_LENGTH: z.coerce.number().int().min(50).max(10000).default(2000),
   PROCESSING_TIMEOUT_MS: z.coerce.number().int().min(5000).max(3600000).default(120000),
@@ -82,11 +83,12 @@ export interface ServerEnv {
   openRouterTimeoutMs: number;
   openRouterMaxRetries: number;
 
-  transcriptionProvider: 'auto' | 'openai' | 'gemini';
+  transcriptionProvider: 'auto' | 'openai' | 'gemini' | 'groq';
   transcriptionApiUrl: string;
   transcriptionApiKey: string;
   transcriptionModel: string;
   transcriptionTimeoutMs: number;
+  groqApiKey: string;
   geminiApiKey: string;
   geminiTranscriptionModel: string;
 
@@ -145,6 +147,7 @@ export function loadServerEnv(source: Record<string, string | undefined> = proce
     transcriptionApiKey: parsed.TRANSCRIPTION_API_KEY,
     transcriptionModel: parsed.TRANSCRIPTION_MODEL,
     transcriptionTimeoutMs: parsed.TRANSCRIPTION_TIMEOUT_MS,
+    groqApiKey: parsed.GROQ_API_KEY,
     geminiApiKey: parsed.GEMINI_API_KEY,
     geminiTranscriptionModel: parsed.GEMINI_TRANSCRIPTION_MODEL,
 

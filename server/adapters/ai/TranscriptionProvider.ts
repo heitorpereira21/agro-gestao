@@ -1,4 +1,8 @@
 import { GoogleGenAI } from '@google/genai';
+import {
+  assertValidAudioMimeType,
+  AudioValidationError,
+} from '../whatsapp/mediaDownloadGuard';
 
 export interface TranscriptionInput {
   audioBuffer: Buffer;
@@ -20,11 +24,31 @@ export interface AudioTranscriptionProvider {
 export class TranscriptionUpstreamError extends Error {
   public readonly statusCode: number;
   public readonly isUnintelligible: boolean;
-  constructor(message: string, statusCode = 502, isUnintelligible = false) {
+  public readonly failureKind:
+    | 'CONFIGURATION'
+    | 'NOT_FOUND'
+    | 'AUTHENTICATION'
+    | 'FORBIDDEN'
+    | 'BILLING'
+    | 'RATE_LIMITED'
+    | 'UNAVAILABLE'
+    | 'INVALID_AUDIO'
+    | 'UPSTREAM'
+    | 'INVALID_RESPONSE';
+  public readonly upstreamStatusCode?: number;
+  constructor(
+    message: string,
+    statusCode = 502,
+    isUnintelligible = false,
+    failureKind: TranscriptionUpstreamError['failureKind'] = 'UPSTREAM',
+    upstreamStatusCode?: number
+  ) {
     super(message);
     this.name = 'TranscriptionUpstreamError';
     this.statusCode = statusCode;
     this.isUnintelligible = isUnintelligible;
+    this.failureKind = failureKind;
+    this.upstreamStatusCode = upstreamStatusCode;
   }
 }
 
@@ -34,6 +58,8 @@ export interface OpenAiCompatibleTranscriptionOptions {
   model?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  providerName?: string;
+  apiKeyEnvironmentName?: string;
 }
 
 export interface GeminiTranscriptionOptions {
@@ -44,14 +70,31 @@ export interface GeminiTranscriptionOptions {
 }
 
 function extensionForMime(mimeType: string): string {
-  if (mimeType.includes('mpeg') || mimeType.includes('mp3')) return 'mp3';
-  if (mimeType.includes('mp4') || mimeType.includes('m4a')) return 'm4a';
-  if (mimeType.includes('wav')) return 'wav';
-  if (mimeType.includes('webm')) return 'webm';
-  if (mimeType.includes('aac')) return 'aac';
-  if (mimeType.includes('amr')) return 'amr';
+  const normalized = mimeType.toLowerCase();
+  if (normalized.includes('flac')) return 'flac';
+  if (normalized.includes('mpga')) return 'mpga';
+  if (normalized.includes('mpeg') || normalized.includes('mp3')) return 'mp3';
+  if (normalized.includes('mp4') || normalized.includes('m4a')) return 'm4a';
+  if (normalized.includes('wav')) return 'wav';
+  if (normalized.includes('webm')) return 'webm';
+  if (normalized.includes('aac')) return 'aac';
+  if (normalized.includes('amr')) return 'amr';
   return 'ogg';
 }
+
+const GROQ_SUPPORTED_AUDIO_MIME_TYPES = new Set([
+  'audio/flac',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/mpga',
+  'audio/ogg',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/webm',
+]);
 
 const UNINTELLIGIBLE_MARKERS = new Set([
   '',
@@ -79,6 +122,8 @@ export class OpenAiCompatibleTranscriptionProvider implements AudioTranscription
   private readonly model: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly providerName: string;
+  private readonly apiKeyEnvironmentName: string;
 
   constructor(options: OpenAiCompatibleTranscriptionOptions) {
     this.apiUrl = options.apiUrl.trim();
@@ -86,42 +131,130 @@ export class OpenAiCompatibleTranscriptionProvider implements AudioTranscription
     this.model = options.model ?? 'whisper-1';
     this.timeoutMs = options.timeoutMs ?? 25000;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.providerName = options.providerName ?? 'Transcription API';
+    this.apiKeyEnvironmentName = options.apiKeyEnvironmentName ?? 'TRANSCRIPTION_API_KEY';
   }
 
   public async transcribe(input: TranscriptionInput): Promise<TranscriptionResult> {
+    const mimeType = assertValidAudioMimeType(input.mimeType);
+    if (
+      this.providerName === 'Groq' &&
+      !GROQ_SUPPORTED_AUDIO_MIME_TYPES.has(mimeType)
+    ) {
+      throw new AudioValidationError('Audio format is not supported by Groq.', 415);
+    }
+
     if (!this.apiUrl || !this.apiKey) {
       throw new TranscriptionUpstreamError(
-        'Serviço de transcrição não configurado no ambiente do servidor.',
-        503
+        `${this.providerName} transcription is not configured; verify the endpoint and ${this.apiKeyEnvironmentName}.`,
+        503,
+        false,
+        'CONFIGURATION'
+      );
+    }
+
+    let endpoint: URL;
+    try {
+      endpoint = new URL(this.apiUrl);
+    } catch {
+      throw new TranscriptionUpstreamError(
+        `${this.providerName} transcription endpoint is not a valid URL.`,
+        503,
+        false,
+        'CONFIGURATION'
+      );
+    }
+    if (
+      (endpoint.protocol !== 'https:' && endpoint.protocol !== 'http:') ||
+      !/\/audio\/transcriptions\/?$/.test(endpoint.pathname)
+    ) {
+      throw new TranscriptionUpstreamError(
+        `${this.providerName} endpoint must end with /audio/transcriptions.`,
+        503,
+        false,
+        'CONFIGURATION'
       );
     }
 
     const formData = new FormData();
-    const ext = extensionForMime(input.mimeType);
+    const ext = extensionForMime(mimeType);
     const audioBlob = new Blob([new Uint8Array(input.audioBuffer)], {
-      type: input.mimeType,
+      type: mimeType,
     });
     formData.append('file', audioBlob, `whatsapp_audio.${ext}`);
     formData.append('model', this.model);
     formData.append('language', input.language ?? 'pt');
+    formData.append('response_format', 'json');
 
-    const response = await this.fetchImpl(this.apiUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiKey}`,
-      },
-      body: formData,
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
-
-    if (!response.ok) {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.apiUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: formData,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (error) {
+      const timedOut =
+        error instanceof Error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError');
       throw new TranscriptionUpstreamError(
-        `Falha na API de transcrição de áudio (HTTP ${response.status}).`,
-        502
+        timedOut
+          ? `${this.providerName} transcription timed out.`
+          : `${this.providerName} transcription service is unavailable.`,
+        timedOut ? 504 : 502,
+        false,
+        'UNAVAILABLE'
       );
     }
 
-    const data = (await response.json()) as { text?: unknown; confidence?: unknown };
+    if (!response.ok) {
+      let failureKind: TranscriptionUpstreamError['failureKind'] = 'UPSTREAM';
+      let message = `${this.providerName} transcription API returned HTTP ${response.status}.`;
+      if (response.status === 404) {
+        failureKind = 'NOT_FOUND';
+        message = `${this.providerName} transcription endpoint or model was not found (HTTP 404).`;
+      } else if (response.status === 401) {
+        failureKind = 'AUTHENTICATION';
+        message = `${this.providerName} rejected authentication (HTTP 401); verify ${this.apiKeyEnvironmentName}.`;
+      } else if (response.status === 403) {
+        failureKind = 'FORBIDDEN';
+        message = `${this.providerName} denied access (HTTP 403); verify key permissions and account limits.`;
+      } else if (response.status === 402) {
+        failureKind = 'BILLING';
+        message = `${this.providerName} requires payment (HTTP 402); verify billing and spending limits.`;
+      } else if (response.status === 413 || response.status === 400) {
+        failureKind = 'INVALID_AUDIO';
+        message = `${this.providerName} rejected the audio or request (HTTP ${response.status}); verify supported format and file size.`;
+      } else if (response.status === 429) {
+        failureKind = 'RATE_LIMITED';
+        message = `${this.providerName} rate limit reached (HTTP 429); retry later. No automatic retry was made.`;
+      } else if (response.status >= 500) {
+        failureKind = 'UNAVAILABLE';
+        message = `${this.providerName} transcription service is unavailable (HTTP ${response.status}).`;
+      }
+      throw new TranscriptionUpstreamError(
+        message,
+        502,
+        false,
+        failureKind,
+        response.status
+      );
+    }
+
+    let data: { text?: unknown; confidence?: unknown };
+    try {
+      data = (await response.json()) as { text?: unknown; confidence?: unknown };
+    } catch {
+      throw new TranscriptionUpstreamError(
+        'Transcription API returned an invalid JSON response.',
+        502,
+        false,
+        'INVALID_RESPONSE'
+      );
+    }
     const text = typeof data?.text === 'string' ? data.text.trim() : '';
     const confidence =
       typeof data?.confidence === 'number' && Number.isFinite(data.confidence)
@@ -266,14 +399,27 @@ export class GeminiAudioTranscriptionProvider implements AudioTranscriptionProvi
 }
 
 export function createConfiguredTranscriptionProvider(options: {
-  mode: 'auto' | 'openai' | 'gemini';
+  mode: 'auto' | 'openai' | 'gemini' | 'groq';
   transcriptionApiUrl: string;
   transcriptionApiKey: string;
   transcriptionModel: string;
+  groqApiKey: string;
   geminiApiKey: string;
   geminiModel: string;
   timeoutMs: number;
+  fetchImpl?: typeof fetch;
 }): AudioTranscriptionProvider {
+  if (options.mode === 'groq') {
+    return new OpenAiCompatibleTranscriptionProvider({
+      apiUrl: 'https://api.groq.com/openai/v1/audio/transcriptions',
+      apiKey: options.groqApiKey,
+      model: options.transcriptionModel || 'whisper-large-v3-turbo',
+      timeoutMs: options.timeoutMs,
+      fetchImpl: options.fetchImpl,
+      providerName: 'Groq',
+      apiKeyEnvironmentName: 'GROQ_API_KEY',
+    });
+  }
   if (options.mode === 'gemini') {
     return new GeminiAudioTranscriptionProvider({
       apiKey: options.geminiApiKey,
@@ -285,8 +431,10 @@ export function createConfiguredTranscriptionProvider(options: {
     return new OpenAiCompatibleTranscriptionProvider({
       apiUrl: options.transcriptionApiUrl,
       apiKey: options.transcriptionApiKey,
-      model: options.transcriptionModel,
+      model: options.transcriptionModel || 'whisper-1',
       timeoutMs: options.timeoutMs,
+      fetchImpl: options.fetchImpl,
+      providerName: 'OpenAI-compatible transcription API',
     });
   }
   // 'auto': prefer explicit OpenAI-compatible endpoint if configured; otherwise Gemini if GEMINI_API_KEY is set
@@ -294,8 +442,10 @@ export function createConfiguredTranscriptionProvider(options: {
     return new OpenAiCompatibleTranscriptionProvider({
       apiUrl: options.transcriptionApiUrl,
       apiKey: options.transcriptionApiKey,
-      model: options.transcriptionModel,
+      model: options.transcriptionModel || 'whisper-1',
       timeoutMs: options.timeoutMs,
+      fetchImpl: options.fetchImpl,
+      providerName: 'OpenAI-compatible transcription API',
     });
   }
   if (options.geminiApiKey.trim()) {
@@ -308,7 +458,9 @@ export function createConfiguredTranscriptionProvider(options: {
   return new OpenAiCompatibleTranscriptionProvider({
     apiUrl: options.transcriptionApiUrl,
     apiKey: options.transcriptionApiKey,
-    model: options.transcriptionModel,
+    model: options.transcriptionModel || 'whisper-1',
     timeoutMs: options.timeoutMs,
+    fetchImpl: options.fetchImpl,
+    providerName: 'OpenAI-compatible transcription API',
   });
 }

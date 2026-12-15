@@ -724,12 +724,14 @@ describe('WhatsApp Audio Intake Architecture & Security', () => {
     logger.info('test_redaction', {
       senderPhone: '+55 (34) 99988-7766',
       apiKey: 'secret_abc',
+      groqApiKey: 'groq_secret_test',
       authorization: 'Bearer xyz',
       transcription: 'Conteúdo privado de áudio',
     });
 
     expect(captured).toHaveLength(1);
     expect(captured[0].apiKey).toBe('[REDACTED]');
+    expect(captured[0].groqApiKey).toBe('[REDACTED]');
     expect(captured[0].authorization).toBe('[REDACTED]');
     expect(captured[0].transcription).toBe('[REDACTED]');
     expect(String(captured[0].senderPhone)).not.toContain('99988');

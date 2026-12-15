@@ -1,7 +1,7 @@
 import { maskE164Phone } from '../utils/phone';
 
 const SENSITIVE_KEY_PATTERN =
-  /(secret|token|apikey|api_key|authorization|password|bearer|openrouter|transcription|gemini|private_key|service_account|cookie|x-api-key)/i;
+  /(secret|token|apikey|api_key|authorization|password|bearer|openrouter|groq|transcription|gemini|private_key|service_account|cookie|x-api-key)/i;
 
 export function maskPhoneNumber(raw: string): string {
   return maskE164Phone(raw);
