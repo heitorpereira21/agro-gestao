@@ -8,13 +8,17 @@ import {
 } from '../../src/domain/types';
 import { VerifiedAdminUser } from '../auth/firebaseIdTokenMiddleware';
 import { SafeLogger } from '../config/logger';
-import { StockRequestRepository } from '../repositories/StockRequestRepository';
+import {
+  ReviewFinalizePatch,
+  StockRequestRepository,
+} from '../repositories/StockRequestRepository';
 import {
   ApprovedStockValueSnapshot,
   PendingStockRequest,
   StockRequestOperation,
 } from '../types/whatsappAudio';
 import {
+  LiveFirestoreProduct,
   StockExecutionError,
   StockExecutionGateway,
 } from './firestoreRestGateway';
@@ -28,13 +32,34 @@ export const reviewDecisionBodySchema = z.object({
     .object({
       productId: z.string().trim().regex(ID_PATTERN, 'Selecione um produto válido.').optional(),
       operation: z
-        .enum(['ENTRADA', 'SAIDA', 'TRANSFERENCIA', 'AJUSTE', 'NECESSIDADE_COMPRA', 'INDEFINIDA'])
+        .enum([
+          'ENTRADA',
+          'SAIDA',
+          'VENDA',
+          'DEVOLUCAO',
+          'TRANSFERENCIA',
+          'AJUSTE',
+          'NECESSIDADE_COMPRA',
+          'INDEFINIDA',
+        ])
         .optional(),
       quantity: z.coerce.number().int().min(1, 'Quantidade deve ser um inteiro positivo.').optional(),
       adjustmentTargetPhysical: z.coerce.number().int().min(0).optional(),
       warehouseOrigin: z.string().trim().max(60).optional(),
       warehouseDestination: z.string().trim().max(60).optional(),
       referenceDoc: z.string().trim().max(80).optional(),
+      /** Cliente do pedido comercial (obrigatório para aprovar PEDIDO). */
+      clientId: z.string().trim().regex(ID_PATTERN, 'Selecione um cliente válido.').optional(),
+      /** Correção dos itens do pedido (produto resolvido + quantidade). */
+      items: z
+        .array(
+          z.object({
+            productId: z.string().trim().regex(ID_PATTERN, 'Produto inválido.'),
+            quantity: z.coerce.number().int().min(1, 'Quantidade deve ser um inteiro positivo.'),
+          })
+        )
+        .max(20)
+        .optional(),
     })
     .optional(),
 });
@@ -53,6 +78,8 @@ export class ReviewValidationError extends Error {
 export interface ReviewDecisionResult {
   request: PendingStockRequest;
   movementId?: string;
+  orderId?: string;
+  orderNumber?: string;
   auditId: string;
   stockMutated: boolean;
   resultingStock?: {
@@ -218,6 +245,24 @@ export class StockRequestReviewService {
 
       try {
         const correction = input.correction ?? {};
+        const currentIntent =
+          current.intent ?? current.extractedData.intent ?? 'MOVIMENTACAO_ESTOQUE';
+
+        // ------------------------------------------------------------------
+        // ORDER PATH: registra PEDIDO comercial sem baixar estoque.
+        // A baixa só acontece no faturamento do pedido (fluxo de pedidos).
+        // ------------------------------------------------------------------
+        if (currentIntent === 'PEDIDO') {
+          return await this.approveOrderRequest({
+            requestId,
+            current,
+            adminUser,
+            input,
+            correction,
+            reviewedAtIso,
+          });
+        }
+
         const finalOperation = correction.operation ?? current.extractedData.operation;
 
         if (!finalOperation || finalOperation === 'INDEFINIDA') {
@@ -527,5 +572,217 @@ export class StockRequestReviewService {
         throw err;
       }
     });
+  }
+
+  /**
+   * Aprova um PEDIDO comercial: cria Order + OrderItems no Firestore (commit atômico)
+   * SEM baixar estoque. A saída efetiva ocorre no faturamento do pedido.
+   */
+  private async approveOrderRequest(params: {
+    requestId: string;
+    current: PendingStockRequest;
+    adminUser: VerifiedAdminUser;
+    input: ReviewDecisionBody;
+    correction: NonNullable<ReviewDecisionBody['correction']>;
+    reviewedAtIso: string;
+  }): Promise<{ patch: ReviewFinalizePatch; result: ReviewDecisionResult }> {
+    const { requestId, current, adminUser, input, correction, reviewedAtIso } = params;
+
+    // 1. Itens: correção manual do admin tem prioridade sobre a extração da IA.
+    const rawItems: Array<{ productId: string; quantity: number }> = [];
+    if (correction.items && correction.items.length > 0) {
+      rawItems.push(...correction.items);
+    } else {
+      for (const item of current.extractedData.validatedItems ?? []) {
+        if (item.matchedProduct && item.quantity !== null) {
+          rawItems.push({ productId: item.matchedProduct.id, quantity: item.quantity });
+        }
+      }
+    }
+
+    if (rawItems.length === 0) {
+      throw new ReviewValidationError(
+        'Pedido sem itens válidos. Selecione os produtos e quantidades antes de aprovar.',
+        422
+      );
+    }
+
+    // Consolida itens repetidos do mesmo produto.
+    const mergedByProduct = new Map<string, number>();
+    for (const item of rawItems) {
+      mergedByProduct.set(
+        item.productId,
+        (mergedByProduct.get(item.productId) ?? 0) + item.quantity
+      );
+    }
+
+    // 2. Cliente obrigatório (regras do Firestore exigem cliente existente para o pedido).
+    const clientId = correction.clientId?.trim();
+    if (!clientId) {
+      throw new ReviewValidationError(
+        'Selecione o cliente do pedido antes de aprovar.',
+        422
+      );
+    }
+    const liveClient = await this.stockGateway.getClient({
+      clientId,
+      idToken: adminUser.idToken,
+    });
+    if (!liveClient) {
+      throw new ReviewValidationError('Cliente selecionado não encontrado no banco de dados.', 422);
+    }
+    if (!liveClient.active) {
+      throw new ReviewValidationError(
+        `O cliente "${liveClient.name}" está inativo e não pode receber pedidos.`,
+        422
+      );
+    }
+
+    // 3. Produtos ao vivo: existência, atividade e preço de tabela.
+    const resolvedItems: Array<{
+      product: LiveFirestoreProduct;
+      quantity: number;
+      unitPriceCents: number;
+    }> = [];
+
+    for (const [productId, quantity] of mergedByProduct.entries()) {
+      const liveProduct = await this.stockGateway.getProduct({
+        productId,
+        idToken: adminUser.idToken,
+      });
+      if (!liveProduct) {
+        throw new ReviewValidationError(
+          `Produto ${productId} não encontrado no banco de dados.`,
+          422
+        );
+      }
+      if (!liveProduct.active) {
+        throw new ReviewValidationError(
+          `O produto "${liveProduct.name}" está inativo e não pode ser pedido.`,
+          422
+        );
+      }
+      resolvedItems.push({
+        product: liveProduct,
+        quantity,
+        unitPriceCents: liveProduct.salePriceCents,
+      });
+    }
+
+    // 4. Registro do pedido (sem movimentação de estoque).
+    const orderNumber = `PED-WA-${Date.now().toString(36).toUpperCase()}`;
+    const paymentTerms =
+      liveClient.allowedPaymentTerms?.[0] ?? 'À Vista PIX/Transferência';
+    const notes = [
+      `Pedido criado a partir da solicitação WhatsApp ${requestId}.`,
+      current.extractedData.notes,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 1000);
+    const justification =
+      input.reviewNotes.trim() || 'Aprovação administrativa de pedido via WhatsApp';
+
+    const committed = await this.stockGateway.commitOrderApproval({
+      idToken: adminUser.idToken,
+      requestId,
+      messageId: current.messageId,
+      actorUid: adminUser.uid,
+      actorName: adminUser.name,
+      actorEmail: adminUser.email,
+      actorRole: UserRole.ADMINISTRADOR,
+      sellerStaffId: current.senderStaffId,
+      sellerName: current.senderName,
+      sellerEmail: current.senderEmail,
+      client: liveClient,
+      items: resolvedItems,
+      orderNumber,
+      paymentTerms,
+      notes,
+      justification,
+    });
+
+    const firstProduct = resolvedItems[0].product;
+    const totalQuantity = resolvedItems.reduce((acc, i) => acc + i.quantity, 0);
+
+    const approvedValues: ApprovedStockValueSnapshot = {
+      operation:
+        current.extractedData.operation === 'INDEFINIDA'
+          ? 'VENDA'
+          : current.extractedData.operation,
+      productId: firstProduct.id,
+      productCode: firstProduct.internalCode,
+      productName: firstProduct.name,
+      unit: firstProduct.unit,
+      operationalClassification: firstProduct.operationalClassification,
+      quantity: totalQuantity,
+      clientId: liveClient.id,
+      clientName: liveClient.name,
+      warehouseOrigin: 'Pedido comercial',
+      warehouseDestination: 'Pedido comercial',
+      referenceDoc: orderNumber,
+      stockMutated: false,
+      orderId: committed.orderId,
+      orderNumber: committed.orderNumber,
+      itemCount: resolvedItems.length,
+      totalCents: committed.totalCents,
+    };
+
+    await this.repository.appendAudit({
+      id: `waud_${crypto.randomUUID()}`,
+      createdAtIso: reviewedAtIso,
+      eventType: 'STOCK_REQUEST_APPROVED',
+      requestId,
+      messageId: current.messageId,
+      actorEmail: adminUser.email,
+      summary: `Pedido ${committed.orderNumber} aprovado a partir da solicitação ${requestId} (${resolvedItems.length} item(ns)). Nenhuma baixa de estoque executada.`,
+    });
+
+    this.logger.info('whatsapp_order_request_approved', {
+      requestId,
+      actorEmail: adminUser.email,
+      orderId: committed.orderId,
+      orderNumber: committed.orderNumber,
+      auditId: committed.auditId,
+    });
+
+    const updatedSnapshot: PendingStockRequest = {
+      ...current,
+      status: 'APROVADA',
+      reviewedByUid: adminUser.uid,
+      reviewedByEmail: adminUser.email,
+      reviewedByName: adminUser.name,
+      reviewedAtIso: reviewedAtIso,
+      reviewNotes: justification,
+      approvedValues,
+      linkedOrderId: committed.orderId,
+      linkedOrderNumber: committed.orderNumber,
+      linkedAuditId: committed.auditId,
+      syncedToFirestore: true,
+      updatedAtIso: reviewedAtIso,
+    };
+
+    return {
+      patch: {
+        status: 'APROVADA',
+        reviewedByUid: adminUser.uid,
+        reviewedByEmail: adminUser.email,
+        reviewedByName: adminUser.name,
+        reviewedAtIso: reviewedAtIso,
+        reviewNotes: justification,
+        approvedValues,
+        linkedOrderId: committed.orderId,
+        linkedOrderNumber: committed.orderNumber,
+        linkedAuditId: committed.auditId,
+        syncedToFirestore: true,
+      },
+      result: {
+        request: updatedSnapshot,
+        orderId: committed.orderId,
+        orderNumber: committed.orderNumber,
+        auditId: committed.auditId,
+        stockMutated: false,
+      },
+    };
   }
 }

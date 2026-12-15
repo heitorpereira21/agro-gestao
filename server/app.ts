@@ -37,7 +37,17 @@ import {
 const REQUEST_ID_PARAM_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 const statusQuerySchema = z.object({
-  status: z.enum(['PENDENTE_APROVACAO', 'APROVADA', 'REJEITADA']).optional(),
+  status: z
+    .enum([
+      'RECEIVED',
+      'PROCESSING',
+      'PENDENTE_APROVACAO',
+      'NEEDS_CLARIFICATION',
+      'APROVADA',
+      'REJEITADA',
+      'FAILED',
+    ])
+    .optional(),
 });
 
 const auditQuerySchema = z.object({
@@ -416,6 +426,8 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
         res.status(200).json({
           request: result.request,
           movementId: result.movementId,
+          orderId: result.orderId,
+          orderNumber: result.orderNumber,
           auditId: result.auditId,
           stockMutated: result.stockMutated,
           resultingStock: result.resultingStock,

@@ -117,8 +117,52 @@ export interface CatalogClientRef {
   active: boolean;
 }
 
+/**
+ * Intenção de alto nível da mensagem do vendedor.
+ * Distingue um PEDIDO comercial de uma movimentação direta de estoque,
+ * de uma consulta de informação, ou de mensagem não compreendida.
+ */
+export type ProposalIntent =
+  | 'PEDIDO'
+  | 'MOVIMENTACAO_ESTOQUE'
+  | 'CONSULTA'
+  | 'INDEFINIDA';
+
+export interface ExtractedItemRef {
+  productQuery: string;
+  matchedProductId: string | null;
+  matchedProductCode: string | null;
+  quantity: number | null;
+  unit: string | null;
+  notes?: string | null;
+}
+
+export interface ValidatedStockItem {
+  productQuery: string;
+  matchedProduct: {
+    id: string;
+    internalCode: string;
+    name: string;
+    unit: string;
+    salePriceCents?: number;
+    operationalClassification: OperationalClassification;
+  } | null;
+  candidateProducts: Array<{
+    id: string;
+    internalCode: string;
+    name: string;
+    unit: string;
+  }>;
+  quantity: number | null;
+  unit: string | null;
+  unitPriceCents?: number | null;
+  notes: string;
+  ambiguities: string[];
+}
+
 export interface ExtractedStockPayload {
   operation: StockRequestOperation;
+  intent?: ProposalIntent;
   productQuery: string;
   matchedProductId: string | null;
   matchedProductCode: string | null;
@@ -127,6 +171,7 @@ export interface ExtractedStockPayload {
   customerQuery?: string | null;
   matchedClientId?: string | null;
   unitPrice?: number | null;
+  items?: ExtractedItemRef[];
   notes: string;
   ambiguities: string[];
   missingInformation?: string[];
@@ -136,6 +181,8 @@ export interface ExtractedStockPayload {
 
 export interface ValidatedStockExtraction {
   operation: StockRequestOperation;
+  intent?: ProposalIntent;
+  validatedItems?: ValidatedStockItem[];
   productQuery: string;
   matchedProduct: {
     id: string;
@@ -192,6 +239,10 @@ export interface ApprovedStockValueSnapshot {
   warehouseDestination: string;
   referenceDoc: string;
   stockMutated: boolean;
+  orderId?: string;
+  orderNumber?: string;
+  itemCount?: number;
+  totalCents?: number;
 }
 
 export interface PendingStockRequest {
@@ -204,6 +255,7 @@ export interface PendingStockRequest {
   status: StockRequestStatus;
   validationStatus: ValidationStatus;
   operation: StockRequestOperation;
+  intent?: ProposalIntent;
   senderPhone: string;
   senderPhoneE164?: string;
   wahaChatId?: string;
@@ -268,6 +320,7 @@ export interface ServerAuditEntry {
     | 'STOCK_REQUEST_APPROVAL_FAILED'
     | 'WHATSAPP_REPLY_SENT'
     | 'WHATSAPP_REPLY_FAILED'
+    | 'CONSULTATION_RECEIVED'
     | 'ADMIN_PERMISSION_DENIED'
     | 'REFERENCE_SYNCED';
   messageId?: string;

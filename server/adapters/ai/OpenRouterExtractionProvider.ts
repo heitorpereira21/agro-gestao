@@ -16,8 +16,25 @@ const STOCK_REQUEST_OPERATIONS = [
   'INDEFINIDA',
 ] as const;
 
+const PROPOSAL_INTENTS = [
+  'PEDIDO',
+  'MOVIMENTACAO_ESTOQUE',
+  'CONSULTA',
+  'INDEFINIDA',
+] as const;
+
+export const extractedItemRefSchema = z.object({
+  productQuery: z.string().trim().max(240).default(''),
+  matchedProductId: z.string().trim().max(128).nullable().default(null),
+  matchedProductCode: z.string().trim().max(60).nullable().default(null),
+  quantity: z.number().finite().positive().nullable().default(null),
+  unit: z.string().trim().max(24).nullable().default(null),
+  notes: z.string().trim().max(400).nullable().default(null),
+});
+
 export const extractedStockPayloadSchema = z.object({
   operation: z.enum(STOCK_REQUEST_OPERATIONS),
+  intent: z.enum(PROPOSAL_INTENTS).default('MOVIMENTACAO_ESTOQUE'),
   productQuery: z.string().trim().max(240).default(''),
   matchedProductId: z.string().trim().max(128).nullable().default(null),
   matchedProductCode: z.string().trim().max(60).nullable().default(null),
@@ -25,6 +42,7 @@ export const extractedStockPayloadSchema = z.object({
   unit: z.string().trim().max(24).nullable().default(null),
   customerQuery: z.string().trim().max(160).nullable().default(null),
   unitPrice: z.number().finite().nonnegative().nullable().default(null),
+  items: z.array(extractedItemRefSchema).max(20).default([]),
   notes: z.string().trim().max(800).default(''),
   ambiguities: z.array(z.string().trim().max(240)).max(10).default([]),
   missingInformation: z.array(z.string().trim().max(240)).max(10).default([]),
@@ -38,6 +56,7 @@ const extractionJsonSchema = {
   type: 'object',
   properties: {
     operation: { type: 'string', enum: STOCK_REQUEST_OPERATIONS },
+    intent: { type: 'string', enum: PROPOSAL_INTENTS },
     productQuery: { type: 'string' },
     matchedProductId: nullableString,
     matchedProductCode: nullableString,
@@ -45,6 +64,29 @@ const extractionJsonSchema = {
     unit: nullableString,
     customerQuery: nullableString,
     unitPrice: nullableNumber,
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          productQuery: { type: 'string' },
+          matchedProductId: nullableString,
+          matchedProductCode: nullableString,
+          quantity: nullableNumber,
+          unit: nullableString,
+          notes: nullableString,
+        },
+        required: [
+          'productQuery',
+          'matchedProductId',
+          'matchedProductCode',
+          'quantity',
+          'unit',
+          'notes',
+        ],
+        additionalProperties: false,
+      },
+    },
     notes: { type: 'string' },
     ambiguities: { type: 'array', items: { type: 'string' } },
     missingInformation: { type: 'array', items: { type: 'string' } },
@@ -52,6 +94,7 @@ const extractionJsonSchema = {
   },
   required: [
     'operation',
+    'intent',
     'productQuery',
     'matchedProductId',
     'matchedProductCode',
@@ -59,6 +102,7 @@ const extractionJsonSchema = {
     'unit',
     'customerQuery',
     'unitPrice',
+    'items',
     'notes',
     'ambiguities',
     'missingInformation',
@@ -200,6 +244,36 @@ function normalizeExtractedPayload(value: unknown): unknown {
     addAmbiguity('Tipo de movimentação não identificado; confirme a operação.');
   }
 
+  const rawIntent = typeof value.intent === 'string' ? value.intent.trim().toUpperCase() : '';
+  const intent = (PROPOSAL_INTENTS as readonly string[]).includes(rawIntent)
+    ? (rawIntent as (typeof PROPOSAL_INTENTS)[number])
+    : 'MOVIMENTACAO_ESTOQUE';
+  normalized.intent = intent;
+
+  const rawItems = Array.isArray(value.items) ? value.items : [];
+  const normalizedItems: Array<Record<string, unknown>> = [];
+  for (const rawItem of rawItems.slice(0, 20)) {
+    if (!isRecord(rawItem)) continue;
+    const itemQuantity = parseModelNumber(rawItem.quantity);
+    normalizedItems.push({
+      productQuery:
+        typeof rawItem.productQuery === 'string' ? rawItem.productQuery.trim() : '',
+      matchedProductId:
+        typeof rawItem.matchedProductId === 'string' ? rawItem.matchedProductId.trim() : null,
+      matchedProductCode:
+        typeof rawItem.matchedProductCode === 'string'
+          ? rawItem.matchedProductCode.trim()
+          : null,
+      quantity: itemQuantity !== null && itemQuantity > 0 ? itemQuantity : null,
+      unit: typeof rawItem.unit === 'string' ? rawItem.unit.trim() : null,
+      notes: typeof rawItem.notes === 'string' ? rawItem.notes.trim() : null,
+    });
+  }
+  normalized.items = normalizedItems;
+  if (intent === 'PEDIDO' && normalizedItems.length === 0) {
+    addMissingInformation('Nenhum item de pedido identificado; confirme os produtos.');
+  }
+
   if (typeof value.productQuery !== 'string' && value.productQuery !== undefined) {
     normalized.productQuery = '';
     addAmbiguity('Produto não identificado; confirme o produto.');
@@ -264,6 +338,8 @@ function normalizeExtractedPayload(value: unknown): unknown {
 function describeSchemaIssues(error: z.ZodError): string {
   const knownFields = new Set([
     'operation',
+    'intent',
+    'items',
     'productQuery',
     'matchedProductId',
     'matchedProductCode',
@@ -363,15 +439,17 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       .join('\n');
 
     const systemPrompt = [
-      'Você extrai intenções de movimentação ou necessidade de estoque a partir de áudio transcrito de vendedores da Agro Real.',
+      'Você extrai intenções de pedido, movimentação de estoque ou consulta a partir de áudio transcrito de vendedores da Agro Real.',
       'REGRAS ESTRITAS:',
       '1. NUNCA invente produto, quantidade, unidade, cliente ou preço. Se algum dado estiver ausente ou incerto, use null ou string vazia conforme o campo e descreva o problema em ambiguities e/ou missingInformation.',
       '2. Se houver mais de um produto possível no catálogo, NÃO escolha aleatoriamente: deixe matchedProductId e matchedProductCode como null e explique em ambiguities.',
       '3. Quando um cliente for mencionado, preencha customerQuery com o nome mencionado. Quando houver preço unitário mencionado, preencha unitPrice.',
       '4. Liste dados ausentes ou ambíguos (ex: quantidade, produto, unidade, cliente) em missingInformation para revisão humana.',
       '5. operation deve ser exatamente um destes valores: ENTRADA, SAIDA, VENDA, DEVOLUCAO, TRANSFERENCIA, AJUSTE, NECESSIDADE_COMPRA ou INDEFINIDA. Use INDEFINIDA e peça confirmação se não puder classificar com segurança.',
-      '6. quantity deve ser um número positivo ou null. Não converta texto incerto em quantidade.',
-      '7. Retorne todos os campos do schema, sem campos extras, texto adicional ou Markdown. Campos sem valor devem usar null, string vazia ou array vazio conforme o tipo.',
+      '6. intent distingue a natureza da mensagem: PEDIDO = o vendedor registra um pedido de venda/mercadoria (NÃO significa que a mercadoria já saiu do estoque); MOVIMENTACAO_ESTOQUE = entrada, saída, devolução, transferência ou ajuste físico; CONSULTA = pergunta sobre produto, preço ou saldo; INDEFINIDA = não foi possível compreender.',
+      '7. Para PEDIDO, preencha items com TODOS os produtos pedidos (productQuery, matchedProductId, matchedProductCode, quantity, unit, notes). Um pedido pode ter vários itens. Se só houver um item, use o mesmo dado em items e nos campos únicos.',
+      '8. quantity deve ser um número positivo ou null. Não converta texto incerto em quantidade.',
+      '9. Retorne todos os campos do schema, sem campos extras, texto adicional ou Markdown. Campos sem valor devem usar null, string vazia ou array vazio conforme o tipo.',
     ].join('\n');
 
     const userPrompt = [

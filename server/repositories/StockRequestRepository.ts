@@ -39,6 +39,8 @@ export interface ReviewFinalizePatch {
   reviewNotes: string;
   approvedValues?: ApprovedStockValueSnapshot;
   linkedMovementId?: string;
+  linkedOrderId?: string;
+  linkedOrderNumber?: string;
   linkedAuditId?: string;
   syncedToFirestore?: boolean;
 }

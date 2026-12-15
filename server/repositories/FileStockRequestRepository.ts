@@ -38,6 +38,12 @@ export function normalizePhoneDigits(raw: string): string {
   return digits;
 }
 
+/** Estados de proposta que o administrador ainda pode revisar. */
+const REVIEWABLE_STATUSES: ReadonlySet<string> = new Set([
+  'PENDENTE_APROVACAO',
+  'NEEDS_CLARIFICATION',
+]);
+
 /**
  * Atomic file-backed (or `:memory:`) repository for Starter Tier deployments without Cloud SQL / Admin SDK IAM.
  * Enforces in-process write serialization, atomic temp+rename persistence, and exclusive per-request review locks.
@@ -242,7 +248,7 @@ export class FileStockRequestRepository implements StockRequestRepository {
       if (!current) {
         throw new RequestNotFoundError();
       }
-      if (current.status !== 'PENDENTE_APROVACAO') {
+      if (!REVIEWABLE_STATUSES.has(current.status)) {
         throw new DuplicateReviewError(
           `Solicitação já foi encerrada anteriormente com status ${current.status}.`
         );
@@ -268,7 +274,7 @@ export class FileStockRequestRepository implements StockRequestRepository {
             throw new RequestNotFoundError();
           }
           const current = this.state.requests[idx];
-          if (current.status !== 'PENDENTE_APROVACAO') {
+          if (!REVIEWABLE_STATUSES.has(current.status)) {
             throw new DuplicateReviewError(
               `Solicitação já foi encerrada com status ${current.status}.`
             );
@@ -284,6 +290,8 @@ export class FileStockRequestRepository implements StockRequestRepository {
             reviewNotes: patch.reviewNotes,
             approvedValues: patch.approvedValues ?? current.approvedValues,
             linkedMovementId: patch.linkedMovementId ?? current.linkedMovementId,
+            linkedOrderId: patch.linkedOrderId ?? current.linkedOrderId,
+            linkedOrderNumber: patch.linkedOrderNumber ?? current.linkedOrderNumber,
             linkedAuditId: patch.linkedAuditId ?? current.linkedAuditId,
             syncedToFirestore: patch.syncedToFirestore ?? current.syncedToFirestore,
             updatedAtIso: patch.reviewedAtIso,

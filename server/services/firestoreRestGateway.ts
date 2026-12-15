@@ -11,9 +11,13 @@ import {
 export interface LiveFirestoreProduct {
   id: string;
   internalCode: string;
+  sku: string;
   name: string;
   category: string;
+  brand: string;
   unit: string;
+  supplierName: string;
+  salePriceCents: number;
   operationalClassification: OperationalClassification;
   stockInitialized: boolean;
   physicalStock: number;
@@ -24,6 +28,44 @@ export interface LiveFirestoreProduct {
   isDemo: boolean;
   authorizedEmails: string[];
   updateTime?: string;
+}
+
+export interface LiveFirestoreClient {
+  id: string;
+  code: string;
+  name: string;
+  documentNumber: string;
+  city: string;
+  state: string;
+  sellerStaffId: string;
+  sellerEmail: string;
+  authorizedEmails: string[];
+  allowedPaymentTerms: string[];
+  active: boolean;
+}
+
+export interface CommitOrderApprovalInput {
+  idToken: string;
+  requestId: string;
+  messageId: string;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  actorRole: UserRole;
+  /** Vendedor responsável pela solicitação original (não é o administrador aprovador). */
+  sellerStaffId: string;
+  sellerName: string;
+  sellerEmail: string;
+  client: LiveFirestoreClient;
+  items: Array<{
+    product: LiveFirestoreProduct;
+    quantity: number;
+    unitPriceCents: number;
+  }>;
+  orderNumber: string;
+  paymentTerms: string;
+  notes: string;
+  justification: string;
 }
 
 export interface CommitStockApprovalInput {
@@ -65,9 +107,16 @@ export interface StockExecutionGateway {
     productId: string;
     idToken: string;
   }): Promise<LiveFirestoreProduct | null>;
+  getClient(params: {
+    clientId: string;
+    idToken: string;
+  }): Promise<LiveFirestoreClient | null>;
   commitStockApproval(
     input: CommitStockApprovalInput
   ): Promise<{ movementId: string; auditId: string }>;
+  commitOrderApproval(
+    input: CommitOrderApprovalInput
+  ): Promise<{ orderId: string; orderNumber: string; auditId: string; totalCents: number }>;
   commitDecisionAuditOnly(
     input: CommitDecisionAuditInput
   ): Promise<{ auditId: string }>;
@@ -222,9 +271,13 @@ export class FirestoreRestStockGateway implements StockExecutionGateway {
     return {
       id: params.productId,
       internalCode: readStringField(fields, 'internalCode'),
+      sku: readStringField(fields, 'sku'),
       name: readStringField(fields, 'name'),
       category: readStringField(fields, 'category'),
+      brand: readStringField(fields, 'brand'),
       unit: readStringField(fields, 'unit', 'UN'),
+      supplierName: readStringField(fields, 'supplierName'),
+      salePriceCents: readIntField(fields, 'salePriceCents', 0),
       operationalClassification: classification,
       stockInitialized: readBoolField(fields, 'stockInitialized', false),
       physicalStock: readIntField(fields, 'physicalStock', 0),
@@ -235,6 +288,57 @@ export class FirestoreRestStockGateway implements StockExecutionGateway {
       isDemo: readBoolField(fields, 'isDemo', false),
       authorizedEmails: readStringArrayField(fields, 'authorizedEmails'),
       updateTime: typeof body.updateTime === 'string' ? body.updateTime : undefined,
+    };
+  }
+
+  public async getClient(params: {
+    clientId: string;
+    idToken: string;
+  }): Promise<LiveFirestoreClient | null> {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(params.clientId)) {
+      throw new StockExecutionError('Identificador de cliente inválido.', 400);
+    }
+
+    const res = await this.fetchImpl(
+      `${this.baseUrl}/clients/${encodeURIComponent(params.clientId)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${params.idToken}` },
+        signal: AbortSignal.timeout(12000),
+      }
+    );
+
+    if (res.status === 404) return null;
+    if (res.status === 401 || res.status === 403) {
+      throw new StockExecutionError(
+        'Sessão administrativa sem permissão para ler clientes no Firestore.',
+        res.status
+      );
+    }
+    if (!res.ok) {
+      throw new StockExecutionError(
+        `Falha ao consultar cliente no Firestore (HTTP ${res.status}).`,
+        502
+      );
+    }
+
+    const body = (await res.json()) as {
+      fields?: Record<string, Record<string, unknown>>;
+    };
+    const fields = body.fields ?? {};
+
+    return {
+      id: params.clientId,
+      code: readStringField(fields, 'code'),
+      name: readStringField(fields, 'name'),
+      documentNumber: readStringField(fields, 'documentNumber'),
+      city: readStringField(fields, 'city'),
+      state: readStringField(fields, 'state'),
+      sellerStaffId: readStringField(fields, 'sellerStaffId'),
+      sellerEmail: readStringField(fields, 'sellerEmail'),
+      authorizedEmails: readStringArrayField(fields, 'authorizedEmails'),
+      allowedPaymentTerms: readStringArrayField(fields, 'allowedPaymentTerms'),
+      active: readBoolField(fields, 'active', true),
     };
   }
 
@@ -387,6 +491,237 @@ export class FirestoreRestStockGateway implements StockExecutionGateway {
     }
 
     return { movementId, auditId };
+  }
+
+  /**
+   * Registra um PEDIDO comercial aprovado (Order + OrderItems + auditoria) de forma atômica.
+   * NÃO altera saldo de estoque: a baixa ocorre somente no faturamento do pedido.
+   */
+  public async commitOrderApproval(
+    input: CommitOrderApprovalInput
+  ): Promise<{ orderId: string; orderNumber: string; auditId: string; totalCents: number }> {
+    if (input.items.length === 0) {
+      throw new StockExecutionError('Pedido sem itens não pode ser gravado.', 400);
+    }
+
+    const orderId = generateDocId('ord');
+    const auditId = generateDocId('aud');
+    const orderNumber = sanitizeText(input.orderNumber, 32);
+    const actorEmail = input.actorEmail.toLowerCase();
+
+    const authorizedEmails = Array.from(
+      new Set([
+        actorEmail,
+        input.sellerEmail.toLowerCase(),
+        ...input.client.authorizedEmails.map((e) => e.toLowerCase()),
+      ])
+    )
+      .filter((e) => e.length >= 3 && e.length <= 160)
+      .slice(0, 100);
+
+    const hasOwnStockItems = input.items.some(
+      (i) => i.product.operationalClassification === OperationalClassification.ESTOQUE_PROPRIO
+    );
+    const hasOnDemandItems = input.items.some(
+      (i) => i.product.operationalClassification === OperationalClassification.SOB_ENCOMENDA
+    );
+    const hasRepresentationItems = input.items.some(
+      (i) => i.product.operationalClassification === OperationalClassification.REPRESENTACAO
+    );
+    const hasThirdPartyItems = input.items.some(
+      (i) => i.product.operationalClassification === OperationalClassification.TERCEIRO
+    );
+
+    const distinctFlows = [
+      hasOwnStockItems || hasOnDemandItems,
+      hasRepresentationItems,
+      hasThirdPartyItems,
+    ].filter(Boolean).length;
+    const billingRoute =
+      distinctFlows > 1
+        ? 'MISTO'
+        : hasRepresentationItems
+          ? 'REPRESENTACAO_DIRETA'
+          : hasThirdPartyItems
+            ? 'TERCEIRO_FORNECEDOR'
+            : 'AGRO_REAL';
+
+    const totalCents = input.items.reduce(
+      (acc, item) => acc + item.quantity * item.unitPriceCents,
+      0
+    );
+
+    const orderFields: Record<string, unknown> = {
+      orderNumber: toFirestoreValue(orderNumber),
+      clientId: toFirestoreValue(input.client.id),
+      clientName: toFirestoreValue(sanitizeText(input.client.name, 160)),
+      clientDocument: toFirestoreValue(sanitizeText(input.client.documentNumber, 24)),
+      clientCityState: toFirestoreValue(
+        sanitizeText(`${input.client.city}/${input.client.state}`, 120)
+      ),
+      sellerStaffId: toFirestoreValue(input.sellerStaffId),
+      sellerName: toFirestoreValue(sanitizeText(input.sellerName, 120)),
+      sellerEmail: toFirestoreValue(sanitizeText(input.sellerEmail, 160)),
+      status: toFirestoreValue('ENVIADO'),
+      billingRoute: toFirestoreValue(billingRoute),
+      itemCount: toFirestoreValue(input.items.length),
+      subtotalCents: toFirestoreValue(totalCents),
+      discountCents: toFirestoreValue(0),
+      discountReason: toFirestoreValue(''),
+      totalCents: toFirestoreValue(totalCents),
+      paymentTerms: toFirestoreValue(sanitizeText(input.paymentTerms, 100)),
+      notes: toFirestoreValue(sanitizeText(input.notes, 1000)),
+      billingNotes: toFirestoreValue(''),
+      returnReason: toFirestoreValue(''),
+      fiscalDocNumber: toFirestoreValue(''),
+      fiscalDocKey: toFirestoreValue(''),
+      externalPartnerRef: toFirestoreValue(''),
+      billedAtIso: toFirestoreValue(''),
+      billedByName: toFirestoreValue(''),
+      stockReserved: toFirestoreValue(false),
+      stockDeducted: toFirestoreValue(false),
+      hasOwnStockItems: toFirestoreValue(hasOwnStockItems),
+      hasOnDemandItems: toFirestoreValue(hasOnDemandItems),
+      hasRepresentationItems: toFirestoreValue(hasRepresentationItems),
+      hasThirdPartyItems: toFirestoreValue(hasThirdPartyItems),
+      isDemo: toFirestoreValue(false),
+      authorizedEmails: {
+        arrayValue: { values: authorizedEmails.map((e) => toFirestoreValue(e)) },
+      },
+      createdByUid: toFirestoreValue(input.actorUid),
+    };
+
+    const orderWrite = {
+      update: {
+        name: `${this.docRootPath}/orders/${orderId}`,
+        fields: orderFields,
+      },
+      currentDocument: { exists: false },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    };
+
+    const itemWrites = input.items.map((item) => {
+      const itemId = generateDocId('oit');
+      const lineTotalCents = item.quantity * item.unitPriceCents;
+      return {
+        update: {
+          name: `${this.docRootPath}/order_items/${itemId}`,
+          fields: {
+            orderId: toFirestoreValue(orderId),
+            orderNumber: toFirestoreValue(orderNumber),
+            productId: toFirestoreValue(item.product.id),
+            productCode: toFirestoreValue(sanitizeText(item.product.internalCode, 40)),
+            productSku: toFirestoreValue(
+              sanitizeText(item.product.sku || item.product.internalCode, 60)
+            ),
+            productName: toFirestoreValue(sanitizeText(item.product.name, 160)),
+            category: toFirestoreValue(sanitizeText(item.product.category, 80)),
+            brand: toFirestoreValue(sanitizeText(item.product.brand, 80)),
+            unit: toFirestoreValue(sanitizeText(item.product.unit, 20)),
+            operationalClassification: toFirestoreValue(
+              item.product.operationalClassification
+            ),
+            quantity: toFirestoreValue(item.quantity),
+            unitPriceCents: toFirestoreValue(item.unitPriceCents),
+            discountCents: toFirestoreValue(0),
+            lineTotalCents: toFirestoreValue(lineTotalCents),
+            reservedQty: toFirestoreValue(0),
+            fulfillmentStatus: toFirestoreValue('PENDENTE'),
+            supplierName: toFirestoreValue(sanitizeText(item.product.supplierName, 140)),
+            isDemo: toFirestoreValue(false),
+            authorizedEmails: {
+              arrayValue: {
+                values: authorizedEmails.map((e) => toFirestoreValue(e)),
+              },
+            },
+            createdByUid: toFirestoreValue(input.actorUid),
+          },
+        },
+        currentDocument: { exists: false },
+        updateTransforms: [
+          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
+      };
+    });
+
+    const auditWrite = {
+      update: {
+        name: `${this.docRootPath}/audit_logs/${auditId}`,
+        fields: {
+          module: toFirestoreValue(AuditModule.ESTOQUE),
+          action: toFirestoreValue('WHATSAPP_PEDIDO_APROVADO'),
+          entityType: toFirestoreValue('StockRequest'),
+          entityId: toFirestoreValue(sanitizeText(input.requestId, 128)),
+          summary: toFirestoreValue(
+            sanitizeText(
+              `Pedido ${orderNumber} criado a partir de solicitação WhatsApp (${input.items.length} item(ns), total ${totalCents} centavos). Sem baixa de estoque.`,
+              500
+            )
+          ),
+          changeDetails: toFirestoreValue(
+            sanitizeText(
+              `Cliente: ${input.client.name}; Vendedor: ${input.sellerName}; Aprovado por: ${input.actorName}; Justificativa: ${input.justification}`,
+              1000
+            )
+          ),
+          actorUid: toFirestoreValue(input.actorUid),
+          actorName: toFirestoreValue(sanitizeText(input.actorName, 120)),
+          actorEmail: toFirestoreValue(sanitizeText(input.actorEmail, 160)),
+          actorRole: toFirestoreValue(input.actorRole),
+          isDemo: toFirestoreValue(false),
+          authorizedEmails: {
+            arrayValue: {
+              values: authorizedEmails
+                .map((e) => toFirestoreValue(e))
+                .slice(0, 2),
+            },
+          },
+          createdByUid: toFirestoreValue(input.actorUid),
+        },
+      },
+      currentDocument: { exists: false },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    };
+
+    const commitRes = await this.fetchImpl(`${this.baseUrl}:commit`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${input.idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        writes: [orderWrite, ...itemWrites, auditWrite],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (commitRes.status === 409 || commitRes.status === 412) {
+      throw new StockExecutionError(
+        'Conflito de concorrência ao criar o pedido. Tente novamente.',
+        409
+      );
+    }
+    if (commitRes.status === 401 || commitRes.status === 403) {
+      throw new StockExecutionError(
+        'Permissão negada pelo Firestore ao gravar pedido.',
+        commitRes.status
+      );
+    }
+    if (!commitRes.ok) {
+      throw new StockExecutionError(
+        `Falha atômica ao gravar pedido no Firestore (HTTP ${commitRes.status}). Nenhuma alteração foi aplicada.`,
+        502
+      );
+    }
+
+    return { orderId, orderNumber, auditId, totalCents };
   }
 
   public async commitDecisionAuditOnly(

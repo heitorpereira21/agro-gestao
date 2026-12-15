@@ -200,9 +200,13 @@ async function startTestServer(options?: {
       {
         id: p.id,
         internalCode: p.internalCode,
+        sku: p.sku,
         name: p.name,
         category: p.category,
+        brand: p.brand,
         unit: p.unit,
+        supplierName: '',
+        salePriceCents: 1500,
         operationalClassification: p.operationalClassification,
         stockInitialized: p.physicalStock > 0,
         physicalStock: p.physicalStock,
@@ -228,6 +232,10 @@ async function startTestServer(options?: {
         });
       }
       return { movementId: 'mov_intake_test_01', auditId: 'aud_intake_test_01' };
+    },
+    getClient: async () => null,
+    commitOrderApproval: async () => {
+      throw new Error('não usado no teste de intake');
     },
     commitDecisionAuditOnly: async () => ({ auditId: 'aud_intake_decision_01' }),
   };

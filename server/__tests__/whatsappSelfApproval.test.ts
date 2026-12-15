@@ -105,9 +105,13 @@ async function startSelfApprovalHarness(allowAdminSelfApproval: boolean) {
       return {
         id: p.id,
         internalCode: p.internalCode,
+        sku: p.sku,
         name: p.name,
         category: p.category,
+        brand: p.brand,
         unit: p.unit,
+        supplierName: '',
+        salePriceCents: 4000,
         operationalClassification: p.operationalClassification,
         stockInitialized: true,
         physicalStock: p.physicalStock,
@@ -124,6 +128,10 @@ async function startSelfApprovalHarness(allowAdminSelfApproval: boolean) {
       movementId: 'mov_self_01',
       auditId: 'aud_self_01',
     }),
+    getClient: async () => null,
+    commitOrderApproval: async () => {
+      throw new Error('não usado no teste de autoaprovação');
+    },
     commitDecisionAuditOnly: async () => ({ auditId: 'aud_self_decision_01' }),
   };
 

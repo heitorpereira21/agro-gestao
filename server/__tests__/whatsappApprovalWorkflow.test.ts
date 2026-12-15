@@ -154,9 +154,13 @@ async function createWorkflowHarness(options?: {
       {
         id: p.id,
         internalCode: p.internalCode,
+        sku: p.sku,
         name: p.name,
         category: p.category,
+        brand: p.brand,
         unit: p.unit,
+        supplierName: '',
+        salePriceCents: 2500,
         operationalClassification: p.operationalClassification,
         stockInitialized: p.operationalClassification === OperationalClassification.ESTOQUE_PROPRIO,
         physicalStock: p.physicalStock,
@@ -203,6 +207,10 @@ async function createWorkflowHarness(options?: {
       }
       committedMovements.push({ ...input, movementId, auditId });
       return { movementId, auditId };
+    }),
+    getClient: vi.fn(async () => null),
+    commitOrderApproval: vi.fn(async () => {
+      throw new Error('não usado no teste de aprovação de estoque');
     }),
     commitDecisionAuditOnly: vi.fn(async (input) => {
       if (failNextDecisionAudit) {

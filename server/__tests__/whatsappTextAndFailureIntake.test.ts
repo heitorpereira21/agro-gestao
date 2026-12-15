@@ -145,9 +145,13 @@ async function startIntakeServer(options: {
       return {
         id: p.id,
         internalCode: p.internalCode,
+        sku: p.sku,
         name: p.name,
         category: p.category,
+        brand: p.brand,
         unit: p.unit,
+        supplierName: '',
+        salePriceCents: 3000,
         operationalClassification: p.operationalClassification,
         stockInitialized: true,
         physicalStock: p.physicalStock,
@@ -161,6 +165,10 @@ async function startIntakeServer(options: {
       };
     },
     commitStockApproval: async (_input: CommitStockApprovalInput) => {
+      throw new StockExecutionError('não usado neste teste', 502);
+    },
+    getClient: async () => null,
+    commitOrderApproval: async () => {
       throw new StockExecutionError('não usado neste teste', 502);
     },
     commitDecisionAuditOnly: async () => ({ auditId: 'aud_x' }),

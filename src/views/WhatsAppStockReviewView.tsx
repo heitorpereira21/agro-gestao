@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Download,
   Lock,
   MessageCircle,
   Mic,
+  Plus,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -32,6 +34,7 @@ import {
   UserRole,
 } from '../domain/types';
 import { cn, formatBrazilianPhone, formatDateTimeBR } from '../lib/utils';
+import { generateManagerialReportPdf } from '../services/exportService';
 import {
   fetchWhatsAppAudits,
   fetchWhatsAppRequests,
@@ -51,6 +54,35 @@ interface CorrectionDraft {
   warehouseDestination: string;
   referenceDoc: string;
   reviewNotes: string;
+}
+
+interface OrderItemDraft {
+  productId: string;
+  quantityInput: string;
+}
+
+interface OrderDraft {
+  clientId: string;
+  items: OrderItemDraft[];
+}
+
+function resolveIntent(req: WhatsAppStockRequestRecord): 'PEDIDO' | 'MOVIMENTACAO_ESTOQUE' | 'CONSULTA' | 'INDEFINIDA' {
+  return req.intent ?? req.extractedData.intent ?? 'MOVIMENTACAO_ESTOQUE';
+}
+
+function buildInitialOrderDraft(req: WhatsAppStockRequestRecord): OrderDraft {
+  const sourceItems = req.extractedData.validatedItems ?? [];
+  return {
+    clientId: '',
+    items:
+      sourceItems.length > 0
+        ? sourceItems.map((item) => ({
+            productId: item.matchedProduct?.id ?? '',
+            quantityInput:
+              item.quantity !== null && item.quantity > 0 ? String(item.quantity) : '',
+          }))
+        : [{ productId: '', quantityInput: '' }],
+  };
 }
 
 const OPERATION_LABELS: Record<WhatsAppOperationType, string> = {
@@ -105,11 +137,13 @@ export const WhatsAppStockReviewView: React.FC = () => {
     signInWithGoogle,
     products,
     staffDirectory,
+    visibleClients,
   } = useApp();
 
   const [requests, setRequests] = useState<WhatsAppStockRequestRecord[]>([]);
   const [audits, setAudits] = useState<WhatsAppServerAuditEntry[]>([]);
   const [drafts, setDrafts] = useState<Record<string, CorrectionDraft>>({});
+  const [orderDrafts, setOrderDrafts] = useState<Record<string, OrderDraft>>({});
   const [activeTab, setActiveTab] = useState<WhatsAppRequestStatus | 'ALL' | 'AUDITS'>(
     'PENDENTE_APROVACAO'
   );
@@ -197,6 +231,18 @@ export const WhatsAppStockReviewView: React.FC = () => {
           }
           return next;
         });
+        setOrderDrafts((prev) => {
+          const next = { ...prev };
+          for (const req of fetchedRequests) {
+            if (
+              (!next[req.id] || req.status !== 'PENDENTE_APROVACAO') &&
+              resolveIntent(req) === 'PEDIDO'
+            ) {
+              next[req.id] = buildInitialOrderDraft(req);
+            }
+          }
+          return next;
+        });
       } catch (err) {
         const msg =
           err instanceof Error
@@ -249,6 +295,14 @@ export const WhatsAppStockReviewView: React.FC = () => {
   );
   const rejectedCount = useMemo(
     () => requests.filter((r) => r.status === 'REJEITADA').length,
+    [requests]
+  );
+  const clarificationCount = useMemo(
+    () => requests.filter((r) => r.status === 'NEEDS_CLARIFICATION').length,
+    [requests]
+  );
+  const failedCount = useMemo(
+    () => requests.filter((r) => r.status === 'FAILED').length,
     [requests]
   );
 
@@ -369,10 +423,81 @@ export const WhatsAppStockReviewView: React.FC = () => {
     return null;
   };
 
+  const updateOrderDraft = (requestId: string, updater: (current: OrderDraft) => OrderDraft) => {
+    setOrderDrafts((prev) => {
+      const current = prev[requestId] ?? { clientId: '', items: [] };
+      return { ...prev, [requestId]: updater(current) };
+    });
+  };
+
+  const getOrderDraftValidationIssue = (draft: OrderDraft): string | null => {
+    if (!draft.clientId) {
+      return 'Selecione o cliente do pedido antes de aprovar.';
+    }
+    if (draft.items.length === 0) {
+      return 'Adicione ao menos um item ao pedido.';
+    }
+    for (const [index, item] of draft.items.entries()) {
+      if (!item.productId) {
+        return `Selecione o produto do item ${index + 1}.`;
+      }
+      const product = productById.get(item.productId);
+      if (!product || !product.active) {
+        return `O produto do item ${index + 1} está inativo ou não carregado.`;
+      }
+      const qty = Number(item.quantityInput);
+      if (!Number.isInteger(qty) || qty < 1) {
+        return `Informe uma quantidade inteira positiva no item ${index + 1}.`;
+      }
+    }
+    return null;
+  };
+
   const handleConfirmApproval = async () => {
     if (!confirmApproveReq || !firebaseUser) return;
     const req = confirmApproveReq;
+    const isOrder = resolveIntent(req) === 'PEDIDO';
     const draft = drafts[req.id] ?? buildInitialDraft(req);
+
+    if (isOrder) {
+      const orderDraft = orderDrafts[req.id] ?? buildInitialOrderDraft(req);
+      const orderIssue = getOrderDraftValidationIssue(orderDraft);
+      if (orderIssue) {
+        toast.error(orderIssue);
+        setConfirmApproveReq(null);
+        return;
+      }
+      setSubmittingRequestId(req.id);
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const response = await submitWhatsAppReviewDecision(idToken, req.id, {
+          decision: 'APROVADA',
+          reviewNotes:
+            draft.reviewNotes.trim() || 'Aprovação administrativa de pedido via WhatsApp',
+          correction: {
+            clientId: orderDraft.clientId,
+            items: orderDraft.items.map((item) => ({
+              productId: item.productId,
+              quantity: Number(item.quantityInput),
+            })),
+          },
+        });
+        toast.success(
+          `Pedido ${response.orderNumber ?? ''} registrado e aprovado. Nenhuma baixa de estoque foi executada.`
+        );
+        setConfirmApproveReq(null);
+        await loadAll(false);
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'Erro ao aprovar o pedido.'
+        );
+        await loadAll(false);
+      } finally {
+        setSubmittingRequestId(null);
+      }
+      return;
+    }
+
     const issue = getDraftValidationIssue(req, draft);
     if (issue) {
       toast.error(issue);
@@ -481,6 +606,41 @@ export const WhatsAppStockReviewView: React.FC = () => {
             <RefreshCw className={cn('w-4 h-4', (loading || syncing) && 'animate-spin')} />
             {syncing ? 'Sincronizando...' : 'Sincronizar e Atualizar'}
           </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={requests.length === 0}
+            onClick={() =>
+              generateManagerialReportPdf({
+                title: 'Solicitações de Estoque via WhatsApp',
+                periodLabel: 'Todas as solicitações carregadas',
+                headers: ['Recebido em', 'Vendedor', 'Tipo', 'Status', 'Produto/Itens', 'Qtd', 'Decisão'],
+                rows: requests.map((req) => [
+                  formatDateTimeBR(req.receivedAtIso),
+                  req.senderName,
+                  resolveIntent(req) === 'PEDIDO' ? 'Pedido' : req.extractedData.operation,
+                  req.status,
+                  req.extractedData.matchedProduct?.name ??
+                    (req.extractedData.validatedItems?.length
+                      ? `${req.extractedData.validatedItems.length} item(ns)`
+                      : req.extractedData.productQuery || '—'),
+                  req.extractedData.quantity ?? '—',
+                  req.reviewedAtIso
+                    ? `${req.status} por ${req.reviewedByEmail ?? 'admin'}`
+                    : 'Aguardando',
+                ]),
+                summaryFooter: `Total: ${requests.length} solicitação(ões) · Pendentes: ${
+                  requests.filter((r) => r.status === 'PENDENTE_APROVACAO').length
+                } · Aprovadas: ${requests.filter((r) => r.status === 'APROVADA').length} · Rejeitadas: ${
+                  requests.filter((r) => r.status === 'REJEITADA').length
+                }`,
+              })
+            }
+          >
+            <Download className="w-4 h-4" />
+            Exportar PDF
+          </Button>
         </div>
       </div>
 
@@ -517,6 +677,8 @@ export const WhatsAppStockReviewView: React.FC = () => {
         {(
           [
             { id: 'PENDENTE_APROVACAO', label: `Pendentes (${pendingCount})` },
+            { id: 'NEEDS_CLARIFICATION', label: `Esclarecimento (${clarificationCount})` },
+            { id: 'FAILED', label: `Falhas (${failedCount})` },
             { id: 'APROVADA', label: `Aprovadas (${approvedCount})` },
             { id: 'REJEITADA', label: `Rejeitadas (${rejectedCount})` },
             { id: 'ALL', label: `Todas (${requests.length})` },
@@ -604,12 +766,17 @@ export const WhatsAppStockReviewView: React.FC = () => {
             const selectedProduct = draft.productId
               ? productById.get(draft.productId)
               : undefined;
+            const isOrder = resolveIntent(req) === 'PEDIDO';
+            const orderDraft = orderDrafts[req.id] ?? buildInitialOrderDraft(req);
             const requiresManualProductDisambiguation =
-              !req.extractedData.matchedProduct ||
-              req.extractedData.candidateProducts.length > 1;
+              !isOrder &&
+              (!req.extractedData.matchedProduct ||
+                req.extractedData.candidateProducts.length > 1);
             const validationIssue =
-              req.status === 'PENDENTE_APROVACAO'
-                ? getDraftValidationIssue(req, draft)
+              req.status === 'PENDENTE_APROVACAO' || req.status === 'NEEDS_CLARIFICATION'
+                ? isOrder
+                  ? getOrderDraftValidationIssue(orderDraft)
+                  : getDraftValidationIssue(req, draft)
                 : null;
             const isBusy = submittingRequestId === req.id;
             const isTextMessage = req.channel === 'TEXT';
@@ -662,20 +829,41 @@ export const WhatsAppStockReviewView: React.FC = () => {
                       Confiança IA: <strong>{confidencePct}%</strong>
                     </span>
 
+                    {resolveIntent(req) === 'PEDIDO' && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-[#EFF4FA] border border-[#C8DAEE] px-2 py-0.5 font-semibold text-[#103E70] whitespace-nowrap">
+                        Pedido comercial
+                      </span>
+                    )}
+
                     {req.status === 'PENDENTE_APROVACAO' ? (
                       <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 whitespace-nowrap">
                         <Clock className="w-3.5 h-3.5 shrink-0" />
                         Pendente de Aprovação
+                      </span>
+                    ) : req.status === 'NEEDS_CLARIFICATION' ? (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 whitespace-nowrap">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        Aguardando Esclarecimento
+                      </span>
+                    ) : req.status === 'FAILED' ? (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#92141A] whitespace-nowrap">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        Falha no processamento
                       </span>
                     ) : req.status === 'APROVADA' ? (
                       <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 whitespace-nowrap">
                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                         Aprovada
                       </span>
-                    ) : (
+                    ) : req.status === 'REJEITADA' ? (
                       <span className="inline-flex items-center gap-1.5 font-semibold text-[#92141A] whitespace-nowrap">
                         <XCircle className="w-3.5 h-3.5 shrink-0" />
                         Rejeitada
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-600 whitespace-nowrap">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        {req.status}
                       </span>
                     )}
                   </div>
@@ -788,8 +976,224 @@ export const WhatsAppStockReviewView: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Editable Admin Review Controls (Pending only) */}
-                  {req.status === 'PENDENTE_APROVACAO' ? (
+                  {/* Editable Admin Review Controls (Pending / Clarification) */}
+                  {isOrder &&
+                  (req.status === 'PENDENTE_APROVACAO' ||
+                    req.status === 'NEEDS_CLARIFICATION') ? (
+                    <div className="rounded-lg border border-slate-200 p-4 space-y-4">
+                      <p className="text-xs font-semibold text-slate-800">
+                        Conferência do Pedido Comercial (a aprovação NÃO baixa estoque)
+                      </p>
+
+                      <div className="rounded-lg border border-[#C8DAEE] bg-[#EFF4FA]/60 p-3 text-xs text-[#103E70]">
+                        A aprovação cria o pedido no sistema. A baixa do estoque acontece
+                        somente no faturamento do pedido pela fila de faturamento.
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor={`client-${req.id}`}
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Cliente do Pedido *
+                        </label>
+                        <Select
+                          id={`client-${req.id}`}
+                          value={orderDraft.clientId}
+                          onChange={(e) =>
+                            updateOrderDraft(req.id, (current) => ({
+                              ...current,
+                              clientId: e.target.value,
+                            }))
+                          }
+                          disabled={isBusy}
+                        >
+                          <option value="">-- Selecione o cliente --</option>
+                          {visibleClients
+                            .filter((c) => c.active)
+                            .slice()
+                            .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+                            .map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name} ({c.code}) · {c.city}/{c.state}
+                              </option>
+                            ))}
+                        </Select>
+                        {req.extractedData.customerQuery && (
+                          <p className="text-[11px] text-slate-500">
+                            Cliente mencionado na mensagem: {req.extractedData.customerQuery}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-medium text-slate-700">Itens do Pedido *</p>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() =>
+                              updateOrderDraft(req.id, (current) => ({
+                                ...current,
+                                items: [
+                                  ...current.items,
+                                  { productId: '', quantityInput: '' },
+                                ],
+                              }))
+                            }
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Adicionar item
+                          </Button>
+                        </div>
+
+                        {orderDraft.items.map((item, itemIndex) => (
+                          <div
+                            key={itemIndex}
+                            className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end rounded-md border border-slate-200 p-2"
+                          >
+                            <div className="sm:col-span-8 space-y-1">
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                Produto do item {itemIndex + 1}
+                              </label>
+                              <Select
+                                value={item.productId}
+                                disabled={isBusy}
+                                onChange={(e) =>
+                                  updateOrderDraft(req.id, (current) => ({
+                                    ...current,
+                                    items: current.items.map((it, idx) =>
+                                      idx === itemIndex
+                                        ? { ...it, productId: e.target.value }
+                                        : it
+                                    ),
+                                  }))
+                                }
+                              >
+                                <option value="">-- Selecione o produto --</option>
+                                {activeProducts.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    [{p.internalCode}] {p.name} ({p.unit})
+                                  </option>
+                                ))}
+                              </Select>
+                            </div>
+                            <div className="sm:col-span-3 space-y-1">
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                Quantidade
+                              </label>
+                              <Input
+                                type="number"
+                                min={1}
+                                step={1}
+                                value={item.quantityInput}
+                                disabled={isBusy}
+                                onChange={(e) =>
+                                  updateOrderDraft(req.id, (current) => ({
+                                    ...current,
+                                    items: current.items.map((it, idx) =>
+                                      idx === itemIndex
+                                        ? { ...it, quantityInput: e.target.value }
+                                        : it
+                                    ),
+                                  }))
+                                }
+                              />
+                            </div>
+                            <div className="sm:col-span-1 flex justify-end">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={isBusy || orderDraft.items.length <= 1}
+                                aria-label={`Remover item ${itemIndex + 1}`}
+                                onClick={() =>
+                                  updateOrderDraft(req.id, (current) => ({
+                                    ...current,
+                                    items: current.items.filter(
+                                      (_it, idx) => idx !== itemIndex
+                                    ),
+                                  }))
+                                }
+                              >
+                                <XCircle className="w-4 h-4 text-[#92141A]" />
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {req.extractedData.validatedItems &&
+                        req.extractedData.validatedItems.length > 0 && (
+                          <div className="text-[11px] text-slate-600 space-y-0.5">
+                            <p className="font-semibold text-slate-700">
+                              Itens interpretados pela IA (antes da correção):
+                            </p>
+                            {req.extractedData.validatedItems.map((item, idx) => (
+                              <p key={idx}>
+                                {idx + 1}. {item.productQuery || 'item sem nome'} ·{' '}
+                                {item.matchedProduct
+                                  ? `[${item.matchedProduct.internalCode}] ${item.matchedProduct.name}`
+                                  : 'produto não identificado'}{' '}
+                                · Qtd: {item.quantity ?? 'não informada'}
+                                {item.unit ? ` ${item.unit}` : ''}
+                              </p>
+                            ))}
+                          </div>
+                        )}
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor={`order-notes-${req.id}`}
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Observação da Aprovação
+                        </label>
+                        <Input
+                          id={`order-notes-${req.id}`}
+                          maxLength={500}
+                          value={draft.reviewNotes}
+                          onChange={(e) =>
+                            updateDraft(req.id, { reviewNotes: e.target.value })
+                          }
+                          disabled={isBusy}
+                        />
+                      </div>
+
+                      {validationIssue && (
+                        <p className="text-xs font-medium text-[#92141A] flex items-center gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{validationIssue}</span>
+                        </p>
+                      )}
+
+                      <div className="pt-2 border-t border-[#DCE4EE] flex flex-wrap items-center justify-end gap-3">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setRejectReason('');
+                            setRejectModalReq(req);
+                          }}
+                        >
+                          <XCircle className="w-4 h-4 text-[#92141A]" />
+                          Rejeitar
+                        </Button>
+                        <Button
+                          type="button"
+                          disabled={isBusy || Boolean(validationIssue)}
+                          onClick={() => setConfirmApproveReq(req)}
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          {isBusy ? 'Processando...' : 'Aprovar e Registrar Pedido'}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : req.status === 'PENDENTE_APROVACAO' ||
+                    req.status === 'NEEDS_CLARIFICATION' ? (
                     <div className="rounded-lg border border-slate-200 p-4 space-y-4">
                       <p className="text-xs font-semibold text-slate-800">
                         Conferência e Correção Antes da Aprovação
@@ -1034,6 +1438,13 @@ export const WhatsAppStockReviewView: React.FC = () => {
                           {req.approvedValues.quantity} {req.approvedValues.unit} de{' '}
                           <strong>{req.approvedValues.productName}</strong> (
                           {req.approvedValues.productCode})
+                          {req.approvedValues.orderNumber && (
+                            <>
+                              {' '}
+                              · Pedido <strong>{req.approvedValues.orderNumber}</strong> (
+                              {req.approvedValues.itemCount ?? 1} item(ns))
+                            </>
+                          )}
                         </p>
                       )}
 
@@ -1072,11 +1483,17 @@ export const WhatsAppStockReviewView: React.FC = () => {
         title="Confirmar Aprovação Administrativa"
         confirmLabel="Confirmar Aprovação"
         description={
-          confirmApproveReq && confirmDraft && confirmProduct
-            ? confirmDraft.operation === 'NECESSIDADE_COMPRA'
-              ? `Aprovar solicitação de necessidade de compra de ${confirmDraft.quantityInput} ${confirmProduct.unit} para "${confirmProduct.name}"? O saldo físico não será alterado e o registro será gravado na auditoria.`
-              : `Confirmar "${OPERATION_LABELS[confirmDraft.operation]}" de ${confirmDraft.quantityInput} ${confirmProduct.unit} para "${confirmProduct.name}"? O servidor validará novamente o saldo atual no banco de dados antes de efetivar a movimentação.`
-            : ''
+          confirmApproveReq && resolveIntent(confirmApproveReq) === 'PEDIDO'
+            ? (() => {
+                const draft = orderDrafts[confirmApproveReq.id] ?? buildInitialOrderDraft(confirmApproveReq);
+                const client = visibleClients.find((c) => c.id === draft.clientId);
+                return `Registrar pedido de ${draft.items.length} item(ns) para "${client?.name ?? 'cliente selecionado'}"? O pedido será criado para faturamento e o estoque NÃO será baixado nesta etapa.`;
+              })()
+            : confirmApproveReq && confirmDraft && confirmProduct
+              ? confirmDraft.operation === 'NECESSIDADE_COMPRA'
+                ? `Aprovar solicitação de necessidade de compra de ${confirmDraft.quantityInput} ${confirmProduct.unit} para "${confirmProduct.name}"? O saldo físico não será alterado e o registro será gravado na auditoria.`
+                : `Confirmar "${OPERATION_LABELS[confirmDraft.operation]}" de ${confirmDraft.quantityInput} ${confirmProduct.unit} para "${confirmProduct.name}"? O servidor validará novamente o saldo atual no banco de dados antes de efetivar a movimentação.`
+              : ''
         }
       />
 

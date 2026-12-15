@@ -13,6 +13,8 @@ import {
   BarChart,
   CartesianGrid,
   Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -37,10 +39,35 @@ import {
   AppSection,
   BILLING_ROUTE_LABELS,
   OperationalClassification,
+  ORDER_STATUS_LABELS,
   ROLE_LABELS,
+  StockMovementType,
   UserRole,
 } from '../domain/types';
-import { formatCurrency, formatDateTimeBR } from '../lib/utils';
+import { formatCurrency, formatDateTimeBR, toValidDate } from '../lib/utils';
+
+/** Limite de documentos carregados em tempo real pelo AppContext para stock_movements. */
+const STOCK_MOVEMENTS_LISTENER_LIMIT = 2000;
+
+function deltaPercent(current: number, previous: number): number | null {
+  if (!Number.isFinite(previous) || previous <= 0) return null;
+  return Math.round(((current - previous) / previous) * 100);
+}
+
+const DeltaBadge: React.FC<{ delta: number | null }> = ({ delta }) => {
+  if (delta === null) return null;
+  const positive = delta >= 0;
+  return (
+    <span
+      className={`inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums ${
+        positive ? 'text-emerald-700' : 'text-[#92141A]'
+      }`}
+    >
+      {positive ? '▲' : '▼'} {positive ? '+' : ''}
+      {delta}% vs período anterior
+    </span>
+  );
+};
 
 interface DashboardViewProps {
   onNavigate: (section: AppSection) => void;
@@ -56,6 +83,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     visibleOrders,
     orderItems,
     visibleClients,
+    stockMovements,
   } = useApp();
 
   const [period, setPeriod] = useState<PeriodPreset>('ALL');
@@ -137,6 +165,100 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   );
 
   const recentOrders = useMemo(() => visibleOrders.slice(0, 6), [visibleOrders]);
+
+  // A-5: comparativo com o período anterior de mesma duração (só quando há período).
+  const previousMetrics = useMemo(() => {
+    if (!startDate) return null;
+    const now = Date.now();
+    const spanMs = Math.max(1, now - startDate.getTime());
+    const previousStart = new Date(startDate.getTime() - spanMs);
+    const previousEnd = startDate;
+    const previousOrders = visibleOrders.filter((o) => {
+      const d = toValidDate(o.createdAt);
+      return Boolean(d) && d! >= previousStart && d! < previousEnd;
+    });
+    return computeDashboardMetrics({
+      orders: previousOrders,
+      products,
+      startDate: null,
+      endDate: null,
+    });
+  }, [startDate, visibleOrders, products]);
+
+  // A-1: evolução de entradas/saídas de estoque por mês.
+  const stockMovementSeries = useMemo(() => {
+    const buckets = new Map<
+      string,
+      { periodo: string; entradas: number; saidas: number; ajustes: number; sortKey: string }
+    >();
+
+    for (const movement of stockMovements) {
+      const date = toValidDate(movement.createdAt);
+      if (!date) continue;
+      if (startDate && date < startDate) continue;
+
+      const sortKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      const periodo = date
+        .toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' })
+        .replace('.', '');
+
+      const bucket =
+        buckets.get(sortKey) ??
+        { periodo, entradas: 0, saidas: 0, ajustes: 0, sortKey };
+
+      if (
+        movement.movementType === StockMovementType.ENTRADA_RECEBIMENTO ||
+        movement.movementType === StockMovementType.ESTOQUE_INICIAL
+      ) {
+        bucket.entradas += movement.quantity;
+      } else if (
+        movement.movementType === StockMovementType.SAIDA_AUTORIZADA ||
+        movement.movementType === StockMovementType.SAIDA_FATURAMENTO
+      ) {
+        bucket.saidas += movement.quantity;
+      } else {
+        bucket.ajustes += movement.quantity;
+      }
+      buckets.set(sortKey, bucket);
+    }
+
+    return Array.from(buckets.values())
+      .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+      .slice(-12);
+  }, [stockMovements, startDate]);
+
+  const stockMovementsTruncated =
+    stockMovements.length >= STOCK_MOVEMENTS_LISTENER_LIMIT;
+
+  // A-3: distribuição do saldo físico de estoque próprio por categoria.
+  const categoryStockData = useMemo(() => {
+    const byCategory = new Map<string, number>();
+    for (const product of products) {
+      if (!product.active) continue;
+      if (product.operationalClassification !== OperationalClassification.ESTOQUE_PROPRIO) {
+        continue;
+      }
+      const category = product.category?.trim() || 'Sem categoria';
+      byCategory.set(category, (byCategory.get(category) ?? 0) + product.physicalStock);
+    }
+    return Array.from(byCategory.entries())
+      .map(([categoria, saldo]) => ({ categoria, saldo }))
+      .filter((entry) => entry.saldo > 0)
+      .sort((a, b) => b.saldo - a.saldo)
+      .slice(0, 8);
+  }, [products]);
+
+  // A-4: pedidos por status (inclui pendentes, aprovados, faturados e recusados).
+  const orderStatusData = useMemo(() => {
+    const byStatus = new Map<string, number>();
+    for (const order of visibleOrders) {
+      const label = ORDER_STATUS_LABELS[order.status] ?? order.status;
+      byStatus.set(label, (byStatus.get(label) ?? 0) + 1);
+    }
+    return Array.from(byStatus.entries())
+      .map(([status, quantidade]) => ({ status, quantidade }))
+      .sort((a, b) => b.quantidade - a.quantidade);
+  }, [visibleOrders]);
 
   if (!session) return null;
 
@@ -242,6 +364,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           <p className="text-xs text-slate-500 tabular-nums">
             {metrics.totalOrdersCount} pedido(s) no período · {metrics.awaitingProcessingCount} em análise/disp.
           </p>
+          {previousMetrics && (
+            <DeltaBadge
+              delta={deltaPercent(
+                metrics.registeredOrdersValueCents,
+                previousMetrics.registeredOrdersValueCents
+              )}
+            />
+          )}
         </div>
 
         <div className="rounded-xl border border-[#DCE4EE] bg-white p-5 space-y-2 shadow-xs">
@@ -268,6 +398,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           <p className="text-xs text-slate-500 tabular-nums">
             Concluídas: {formatCurrency(metrics.concludedSalesValueCents)} ({metrics.concludedSalesCount}) · Faturadas: {metrics.billedOrdersCount}
           </p>
+          {previousMetrics && (
+            <DeltaBadge
+              delta={deltaPercent(
+                totalRealizedRevenueCents,
+                previousMetrics.billedOrdersValueCents +
+                  previousMetrics.concludedSalesValueCents
+              )}
+            />
+          )}
         </div>
 
         <div
@@ -432,6 +571,179 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stock & Order Analytics: movement evolution, pending statuses, category distribution */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 rounded-xl border border-[#DCE4EE] bg-white p-5 space-y-4 shadow-xs">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 font-display">
+              Entradas e Saídas de Estoque por Período
+            </h2>
+            <p className="text-xs text-slate-500">
+              Volume físico movimentado mês a mês a partir do livro de movimentações
+            </p>
+          </div>
+
+          {stockMovementSeries.length === 0 ? (
+            <div className="h-64 flex items-center justify-center text-sm text-slate-500 border border-dashed border-[#DCE4EE] rounded-lg">
+              Nenhuma movimentação de estoque no período selecionado.
+            </div>
+          ) : (
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={stockMovementSeries}
+                  margin={{ top: 10, right: 16, left: 8, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#DCE4EE" vertical={false} />
+                  <XAxis
+                    dataKey="periodo"
+                    tick={{ fontSize: 12, fill: '#475569' }}
+                    axisLine={{ stroke: '#CBD5E1' }}
+                  />
+                  <YAxis tick={{ fontSize: 11, fill: '#475569' }} axisLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: '8px',
+                      borderColor: '#C8DAEE',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+                  <Line
+                    type="monotone"
+                    dataKey="entradas"
+                    name="Entradas"
+                    stroke="#103E70"
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="saidas"
+                    name="Saídas"
+                    stroke="#92141A"
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="ajustes"
+                    name="Ajustes/Transferências"
+                    stroke="#94A3B8"
+                    strokeWidth={1.5}
+                    strokeDasharray="4 3"
+                    dot={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+
+          {stockMovementsTruncated && (
+            <p className="text-[11px] text-amber-700">
+              Aviso: os gráficos usam até {STOCK_MOVEMENTS_LISTENER_LIMIT} movimentações
+              carregadas em tempo real; períodos muito antigos podem estar incompletos.
+            </p>
+          )}
+        </div>
+
+        <div className="lg:col-span-5 rounded-xl border border-[#DCE4EE] bg-white p-5 space-y-4 shadow-xs">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 font-display">
+              Pedidos por Status
+            </h2>
+            <p className="text-xs text-slate-500">
+              Situação da carteira comercial no período
+            </p>
+          </div>
+
+          {orderStatusData.length === 0 ? (
+            <div className="h-64 flex items-center justify-center text-sm text-slate-500 border border-dashed border-[#DCE4EE] rounded-lg">
+              Nenhum pedido registrado no período.
+            </div>
+          ) : (
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={orderStatusData}
+                  layout="vertical"
+                  margin={{ top: 8, right: 24, left: 8, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#DCE4EE" horizontal={false} />
+                  <XAxis
+                    type="number"
+                    allowDecimals={false}
+                    tick={{ fontSize: 11, fill: '#475569' }}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="status"
+                    width={120}
+                    tick={{ fontSize: 11, fill: '#475569' }}
+                    axisLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: '8px',
+                      borderColor: '#C8DAEE',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Bar
+                    dataKey="quantidade"
+                    name="Pedidos"
+                    fill="#103E70"
+                    radius={[0, 4, 4, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {categoryStockData.length > 0 && (
+        <div className="rounded-xl border border-[#DCE4EE] bg-white p-5 space-y-4 shadow-xs">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 font-display">
+              Saldo de Estoque Próprio por Categoria
+            </h2>
+            <p className="text-xs text-slate-500">
+              Top categorias por saldo físico somado dos produtos ativos
+            </p>
+          </div>
+          <div className="h-64 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={categoryStockData}
+                margin={{ top: 8, right: 16, left: 8, bottom: 8 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#DCE4EE" vertical={false} />
+                <XAxis
+                  dataKey="categoria"
+                  tick={{ fontSize: 11, fill: '#475569' }}
+                  axisLine={{ stroke: '#CBD5E1' }}
+                  interval={0}
+                  angle={-15}
+                  textAnchor="end"
+                  height={48}
+                />
+                <YAxis tick={{ fontSize: 11, fill: '#475569' }} axisLine={false} />
+                <Tooltip
+                  contentStyle={{
+                    borderRadius: '8px',
+                    borderColor: '#C8DAEE',
+                    fontSize: '12px',
+                  }}
+                />
+                <Bar dataKey="saldo" name="Saldo físico" fill="#103E70" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
           </div>
         </div>
       )}

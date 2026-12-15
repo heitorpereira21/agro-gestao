@@ -2,7 +2,9 @@ import { OperationalClassification } from '../../src/domain/types';
 import {
   CatalogProductRef,
   ExtractedStockPayload,
+  ProposalIntent,
   ValidatedStockExtraction,
+  ValidatedStockItem,
 } from '../types/whatsappAudio';
 
 const UNIT_ALIASES: Record<string, string> = {
@@ -146,6 +148,96 @@ function findCatalogMatches(
 }
 
 /**
+ * Resolves every item of a multi-product order against the active catalog.
+ * Never invents products: unresolved or ambiguous items stay null with a candidate list.
+ */
+export function validateOrderItems(
+  extracted: ExtractedStockPayload,
+  catalog: CatalogProductRef[]
+): ValidatedStockItem[] {
+  const rawItems = extracted.items ?? [];
+
+  return rawItems.slice(0, 20).map((item) => {
+    const pseudoPayload: ExtractedStockPayload = {
+      operation: extracted.operation,
+      productQuery: item.productQuery,
+      matchedProductId: item.matchedProductId,
+      matchedProductCode: item.matchedProductCode,
+      quantity: item.quantity,
+      unit: item.unit,
+      notes: item.notes ?? '',
+      ambiguities: [],
+      confidence: extracted.confidence,
+    };
+
+    const { exact, candidates } = findCatalogMatches(pseudoPayload, catalog);
+    const itemAmbiguities: string[] = [];
+
+    if (!exact) {
+      if (candidates.length > 1) {
+        itemAmbiguities.push(
+          `Item "${item.productQuery || 'sem nome'}": mais de um produto compatível (${candidates
+            .map((c) => c.internalCode)
+            .join(', ')}); requer seleção manual.`
+        );
+      } else {
+        itemAmbiguities.push(
+          `Item "${item.productQuery || 'sem nome'}": produto não identificado no catálogo ativo.`
+        );
+      }
+    }
+
+    let itemQuantity = item.quantity;
+    if (itemQuantity === null || !Number.isFinite(itemQuantity) || itemQuantity <= 0) {
+      itemQuantity = null;
+      itemAmbiguities.push(
+        `Item "${item.productQuery || 'sem nome'}": quantidade ausente ou inválida.`
+      );
+    } else if (
+      exact &&
+      INTEGER_ONLY_UNITS.has(exact.unit.toUpperCase()) &&
+      !Number.isInteger(itemQuantity)
+    ) {
+      itemAmbiguities.push(
+        `Item "${exact.internalCode}": quantidade fracionada (${itemQuantity}) para unidade ${exact.unit}.`
+      );
+    }
+
+    const normalizedItemUnit = normalizeUnitCode(item.unit);
+    if (exact && normalizedItemUnit && normalizeUnitCode(exact.unit) !== normalizedItemUnit) {
+      itemAmbiguities.push(
+        `Item "${exact.internalCode}": unidade informada (${normalizedItemUnit}) diverge da cadastrada (${exact.unit}).`
+      );
+    }
+
+    return {
+      productQuery: item.productQuery,
+      matchedProduct: exact
+        ? {
+            id: exact.id,
+            internalCode: exact.internalCode,
+            name: exact.name,
+            unit: exact.unit,
+            salePriceCents: exact.salePriceCents,
+            operationalClassification: exact.operationalClassification,
+          }
+        : null,
+      candidateProducts: candidates.map((c) => ({
+        id: c.id,
+        internalCode: c.internalCode,
+        name: c.name,
+        unit: c.unit,
+      })),
+      quantity: itemQuantity,
+      unit: normalizedItemUnit ?? (exact ? exact.unit : null),
+      unitPriceCents: null,
+      notes: item.notes ?? '',
+      ambiguities: itemAmbiguities,
+    };
+  });
+}
+
+/**
  * Deterministically validates AI extraction against the active catalog without inventing missing values.
  * Marks ambiguities clearly for human administrator review.
  */
@@ -157,9 +249,29 @@ export function validateExtractedStockRequest(
     extracted.ambiguities.map((a) => a.trim()).filter(Boolean)
   );
 
+  const intent: ProposalIntent =
+    extracted.intent ??
+    ((extracted.items?.length ?? 0) > 0 ? 'PEDIDO' : 'MOVIMENTACAO_ESTOQUE');
+
+  const validatedItems = validateOrderItems(extracted, catalog);
+  if (intent === 'PEDIDO') {
+    if (validatedItems.length === 0) {
+      ambiguities.add('Pedido sem itens identificados; confirme os produtos e quantidades.');
+    }
+    for (const item of validatedItems) {
+      for (const warning of item.ambiguities) {
+        ambiguities.add(warning);
+      }
+    }
+  }
+
   const { exact, candidates } = findCatalogMatches(extracted, catalog);
 
-  if (!exact) {
+  // Para PEDIDO com itens, a validação é feita item a item (validatedItems);
+  // não penalizamos a proposta pelos campos únicos legados.
+  const isItemizedOrder = intent === 'PEDIDO' && validatedItems.length > 0;
+
+  if (!exact && !isItemizedOrder) {
     if (candidates.length > 1) {
       ambiguities.add(
         `Mais de um produto compatível encontrado (${candidates.map((c) => c.internalCode).join(', ')}); requer seleção manual.`
@@ -173,14 +285,23 @@ export function validateExtractedStockRequest(
     }
   }
 
-  if (extracted.operation === 'INDEFINIDA') {
+  if (extracted.operation === 'INDEFINIDA' && !isItemizedOrder) {
     ambiguities.add(
       'Tipo de operação de estoque ou necessidade de compra não ficou claro no áudio.'
     );
   }
 
   let validatedQuantity: number | null = extracted.quantity;
-  if (
+  if (isItemizedOrder) {
+    // Quantidade única é opcional em pedidos multi-item.
+    if (
+      validatedQuantity === null ||
+      !Number.isFinite(validatedQuantity) ||
+      validatedQuantity <= 0
+    ) {
+      validatedQuantity = null;
+    }
+  } else if (
     validatedQuantity === null ||
     !Number.isFinite(validatedQuantity) ||
     validatedQuantity <= 0
@@ -217,16 +338,24 @@ export function validateExtractedStockRequest(
   }
 
   const ambiguityList = Array.from(ambiguities);
+
+  const itemsReady =
+    !isItemizedOrder ||
+    validatedItems.every((item) => item.matchedProduct !== null && item.quantity !== null);
+
+  const baseReady = isItemizedOrder
+    ? itemsReady && validatedItems.length > 0
+    : exact !== null &&
+      validatedQuantity !== null &&
+      extracted.operation !== 'INDEFINIDA';
+
   const validationStatus =
-    ambiguityList.length === 0 &&
-    exact !== null &&
-    validatedQuantity !== null &&
-    extracted.operation !== 'INDEFINIDA'
-      ? 'READY_FOR_REVIEW'
-      : 'NEEDS_DISAMBIGUATION';
+    ambiguityList.length === 0 && baseReady ? 'READY_FOR_REVIEW' : 'NEEDS_DISAMBIGUATION';
 
   return {
     operation: extracted.operation,
+    intent,
+    validatedItems,
     productQuery: extracted.productQuery,
     customerQuery: extracted.customerQuery ?? null,
     matchedClient: null,

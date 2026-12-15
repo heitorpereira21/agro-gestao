@@ -9,9 +9,19 @@ export type WhatsAppOperationType =
   | 'INDEFINIDA';
 
 export type WhatsAppRequestStatus =
+  | 'RECEIVED'
+  | 'PROCESSING'
   | 'PENDENTE_APROVACAO'
+  | 'NEEDS_CLARIFICATION'
   | 'APROVADA'
-  | 'REJEITADA';
+  | 'REJEITADA'
+  | 'FAILED';
+
+export type WhatsAppProposalIntent =
+  | 'PEDIDO'
+  | 'MOVIMENTACAO_ESTOQUE'
+  | 'CONSULTA'
+  | 'INDEFINIDA';
 
 export type WhatsAppValidationStatus =
   | 'READY_FOR_REVIEW'
@@ -30,6 +40,31 @@ export interface WhatsAppApprovedValuesSnapshot {
   warehouseDestination: string;
   referenceDoc: string;
   stockMutated: boolean;
+  orderId?: string;
+  orderNumber?: string;
+  itemCount?: number;
+  totalCents?: number;
+}
+
+export interface WhatsAppValidatedItem {
+  productQuery: string;
+  matchedProduct: {
+    id: string;
+    internalCode: string;
+    name: string;
+    unit: string;
+    operationalClassification: OperationalClassification;
+  } | null;
+  candidateProducts: Array<{
+    id: string;
+    internalCode: string;
+    name: string;
+    unit: string;
+  }>;
+  quantity: number | null;
+  unit: string | null;
+  notes: string;
+  ambiguities: string[];
 }
 
 export interface WhatsAppStockRequestRecord {
@@ -40,6 +75,7 @@ export interface WhatsAppStockRequestRecord {
   status: WhatsAppRequestStatus;
   validationStatus: WhatsAppValidationStatus;
   operation: WhatsAppOperationType;
+  intent?: WhatsAppProposalIntent;
   senderPhone: string;
   senderPhoneE164?: string;
   wahaChatId?: string;
@@ -55,6 +91,8 @@ export interface WhatsAppStockRequestRecord {
   extractionModel: string;
   extractedData: {
     operation: WhatsAppOperationType;
+    intent?: WhatsAppProposalIntent;
+    validatedItems?: WhatsAppValidatedItem[];
     productQuery: string;
     matchedProduct: {
       id: string;
@@ -86,6 +124,8 @@ export interface WhatsAppStockRequestRecord {
   reviewedAtIso?: string;
   approvedValues?: WhatsAppApprovedValuesSnapshot;
   linkedMovementId?: string;
+  linkedOrderId?: string;
+  linkedOrderNumber?: string;
   linkedAuditId?: string;
   syncedToFirestore: boolean;
   directStockMutationAttempted: false;
@@ -140,12 +180,16 @@ export interface ReviewDecisionPayload {
     warehouseOrigin?: string;
     warehouseDestination?: string;
     referenceDoc?: string;
+    clientId?: string;
+    items?: Array<{ productId: string; quantity: number }>;
   };
 }
 
 export interface ReviewDecisionResponse {
   request: WhatsAppStockRequestRecord;
   movementId?: string;
+  orderId?: string;
+  orderNumber?: string;
   auditId: string;
   stockMutated: boolean;
   resultingStock?: {

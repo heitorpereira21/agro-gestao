@@ -74,7 +74,11 @@ describe('OpenRouterExtractionProvider', () => {
     expect(request.response_format.json_schema.schema.properties.operation.enum).toContain(
       'DEVOLUCAO'
     );
-    expect(request.response_format.json_schema.schema.required).toHaveLength(12);
+    expect(request.response_format.json_schema.schema.required).toHaveLength(14);
+    expect(request.response_format.json_schema.schema.properties.intent.enum).toEqual(
+      expect.arrayContaining(['PEDIDO', 'MOVIMENTACAO_ESTOQUE', 'CONSULTA', 'INDEFINIDA'])
+    );
+    expect(request.response_format.json_schema.schema.properties.items.type).toBe('array');
   });
 
   it('extrai um objeto único de Markdown e texto adicional', async () => {

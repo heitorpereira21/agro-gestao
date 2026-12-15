@@ -272,9 +272,36 @@ export function exportLegacyInconsistencies(
 }
 
 /**
- * Generates a clean corporate PDF order summary or managerial report for Agro Real.
+ * Draws the institutional footer with page numbering on every page.
+ * Applied after all content so the total page count is accurate.
  */
-export function generateOrderPdf(order: Order, items: OrderItem[]): void {
+function drawPdfFooters(docPdf: jsPDF): void {
+  const totalPages = docPdf.getNumberOfPages();
+  const pageWidth = docPdf.internal.pageSize.getWidth();
+  const pageHeight = docPdf.internal.pageSize.getHeight();
+
+  for (let page = 1; page <= totalPages; page += 1) {
+    docPdf.setPage(page);
+    docPdf.setFontSize(8);
+    docPdf.setTextColor(100, 116, 139);
+    docPdf.text(
+      'Agro Real Gestão · documento gerado pelo sistema',
+      14,
+      pageHeight - 8
+    );
+    docPdf.text(
+      `Página ${page} de ${totalPages}`,
+      pageWidth - 14,
+      pageHeight - 8,
+      { align: 'right' }
+    );
+  }
+}
+
+/**
+ * Builds the order mirror PDF without saving (testable in Node).
+ */
+export function buildOrderPdf(order: Order, items: OrderItem[]): jsPDF {
   const docPdf = new jsPDF();
   const hasLogo = Boolean(cachedLogoDataUrl);
   const textX = hasLogo ? 56 : 14;
@@ -326,11 +353,19 @@ export function generateOrderPdf(order: Order, items: OrderItem[]): void {
     ]),
     headStyles: { fillColor: [16, 62, 112] },
     styles: { fontSize: 8 },
+    margin: { top: 73, left: 14, right: 14, bottom: 18 },
   });
 
-  const finalY =
+  let finalY =
     (docPdf as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120;
+  const pageHeight = docPdf.internal.pageSize.getHeight();
+  if (finalY + 40 > pageHeight - 18) {
+    docPdf.addPage();
+    finalY = 20;
+  }
+
   docPdf.setFontSize(10);
+  docPdf.setTextColor(15, 23, 42);
   docPdf.text(`Subtotal: ${formatCurrency(order.subtotalCents)}`, 135, finalY + 10);
   docPdf.text(`Descontos: ${formatCurrency(order.discountCents)}`, 135, finalY + 16);
   docPdf.setFontSize(11);
@@ -347,16 +382,26 @@ export function generateOrderPdf(order: Order, items: OrderItem[]): void {
     );
   }
 
-  docPdf.save(`pedido_${order.orderNumber}.pdf`);
+  drawPdfFooters(docPdf);
+  return docPdf;
 }
 
-export function generateManagerialReportPdf(params: {
+export function generateOrderPdf(order: Order, items: OrderItem[]): void {
+  buildOrderPdf(order, items).save(`pedido_${order.orderNumber}.pdf`);
+}
+
+export interface ManagerialReportParams {
   title: string;
   periodLabel: string;
   headers: string[];
   rows: (string | number)[][];
   summaryFooter?: string;
-}): void {
+}
+
+/**
+ * Builds the managerial report PDF without saving (testable in Node).
+ */
+export function buildManagerialReportPdf(params: ManagerialReportParams): jsPDF {
   const docPdf = new jsPDF();
   const hasLogo = Boolean(cachedLogoDataUrl);
   const textX = hasLogo ? 54 : 14;
@@ -392,15 +437,29 @@ export function generateManagerialReportPdf(params: {
     body: params.rows.map((r) => r.map((cell) => String(cell))),
     headStyles: { fillColor: [16, 62, 112] },
     styles: { fontSize: 8 },
+    margin: { top: 37, left: 14, right: 14, bottom: 18 },
   });
 
   if (params.summaryFooter) {
-    const finalY =
+    let finalY =
       (docPdf as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 150;
+    const pageHeight = docPdf.internal.pageSize.getHeight();
+    // Reserva espaço para o rodapé antes de desenhar o resumo.
+    if (finalY + 16 > pageHeight - 18) {
+      docPdf.addPage();
+      finalY = 14;
+    }
     docPdf.setFontSize(9.5);
     docPdf.setTextColor(16, 62, 112);
     docPdf.text(params.summaryFooter, 14, finalY + 10);
   }
 
-  docPdf.save(`relatorio_${params.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.pdf`);
+  drawPdfFooters(docPdf);
+  return docPdf;
+}
+
+export function generateManagerialReportPdf(params: ManagerialReportParams): void {
+  buildManagerialReportPdf(params).save(
+    `relatorio_${params.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.pdf`
+  );
 }

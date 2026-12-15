@@ -16,6 +16,7 @@ import {
   NormalizedWebhookAudioMessage,
   NormalizedWebhookTextMessage,
   PendingStockRequest,
+  StockRequestStatus,
   ValidatedStockExtraction,
   WhatsAppReplySender,
 } from '../types/whatsappAudio';
@@ -357,7 +358,43 @@ export class WhatsAppAudioIntakeService {
       activeCatalog
     );
 
-    // 5. Persistir proposta pendente (estoque somente é alterado após aprovação administrativa)
+    // 5. Consulta de informação: NUNCA cria proposta de movimentação de estoque.
+    if (validatedExtraction.intent === 'CONSULTA') {
+      await this.repository.appendAudit({
+        id: `waud_${crypto.randomUUID()}`,
+        createdAtIso: new Date().toISOString(),
+        eventType: 'CONSULTATION_RECEIVED',
+        messageId: message.messageId,
+        senderPhoneMasked: maskedPhone,
+        actorEmail: staffMember.email,
+        summary: 'Consulta recebida pelo WhatsApp; nenhuma proposta de estoque foi criada.',
+      });
+      this.logger.info('whatsapp_consultation_received', {
+        messageId: message.messageId,
+        channel: message.channel,
+      });
+
+      if (this.replyOnReceive && this.sendReply && message.senderPhone) {
+        try {
+          await this.sendReply(
+            normalizePhoneDigits(message.senderPhone),
+            'Recebi sua consulta. Um administrador da Agro Real responderá pelo sistema. Nenhum estoque foi alterado.',
+            message.wahaChatId
+          );
+        } catch {
+          // Resposta é best-effort; a consulta já foi registrada na auditoria.
+        }
+      }
+
+      return {
+        outcome: 'IGNORED',
+        httpStatus: 200,
+        messageId: message.messageId,
+        reason: 'Consulta recebida; nenhuma proposta de estoque criada.',
+      };
+    }
+
+    // 6. Persistir proposta pendente (estoque somente é alterado após aprovação administrativa)
     return this.persistPendingRequest({
       message,
       staffMember,
@@ -381,6 +418,17 @@ export class WhatsAppAudioIntakeService {
   }
 
   private buildReceiveReplyText(validatedExtraction: ValidatedStockExtraction): string {
+    if (validatedExtraction.intent === 'PEDIDO') {
+      const itemCount = validatedExtraction.validatedItems?.length ?? 0;
+      const needsAttention =
+        validatedExtraction.validationStatus === 'NEEDS_DISAMBIGUATION' ||
+        validatedExtraction.ambiguities.length > 0;
+      if (needsAttention) {
+        return 'Recebi seu pedido, mas alguns dados precisam ser esclarecidos (produto ou quantidade). Um administrador fará a conferência. O estoque não é alterado no registro do pedido.';
+      }
+      return `Recebi seu pedido${itemCount > 0 ? ` com ${itemCount} item(ns)` : ''}. Ele foi registrado para aprovação do administrador. O estoque não é alterado no registro do pedido.`.slice(0, 300);
+    }
+
     const operationLabels: Record<string, string> = {
       ENTRADA: 'entrada no estoque',
       SAIDA: 'saída de estoque',
@@ -448,6 +496,8 @@ export class WhatsAppAudioIntakeService {
       extractionModel: params.extractionModel,
       extractedData: {
         operation: 'INDEFINIDA',
+        intent: 'INDEFINIDA',
+        validatedItems: [],
         productQuery: '',
         matchedProduct: null,
         candidateProducts: [],
@@ -509,13 +559,24 @@ export class WhatsAppAudioIntakeService {
     validatedExtraction: ValidatedStockExtraction;
   }): Promise<IntakeExecutionResult> {
     const { message, staffMember, maskedPhone, nowIso, validatedExtraction } = params;
+
+    const hasUsableData =
+      validatedExtraction.matchedProduct !== null ||
+      validatedExtraction.quantity !== null ||
+      (validatedExtraction.validatedItems?.length ?? 0) > 0;
+    const initialStatus: StockRequestStatus =
+      validatedExtraction.intent === 'INDEFINIDA' && !hasUsableData
+        ? 'NEEDS_CLARIFICATION'
+        : 'PENDENTE_APROVACAO';
+
     const pendingRequest: PendingStockRequest = {
       id: `req_${crypto.randomUUID()}`,
       messageId: message.messageId,
       provider: message.provider,
-      status: 'PENDENTE_APROVACAO',
+      status: initialStatus,
       validationStatus: validatedExtraction.validationStatus,
       operation: validatedExtraction.operation,
+      intent: validatedExtraction.intent,
       senderPhone: normalizePhoneDigits(message.senderPhone),
       senderPhoneE164: message.senderPhone || undefined,
       wahaChatId: message.wahaChatId,
@@ -558,7 +619,7 @@ export class WhatsAppAudioIntakeService {
       messageId: message.messageId,
       senderPhoneMasked: maskedPhone,
       actorEmail: staffMember.email,
-      summary: `Solicitação pendente ${record.id} criada (${validatedExtraction.operation}, status ${validatedExtraction.validationStatus}).`,
+      summary: `Solicitação ${record.id} criada (intenção ${validatedExtraction.intent ?? 'MOVIMENTACAO_ESTOQUE'}, operação ${validatedExtraction.operation}, validação ${validatedExtraction.validationStatus}, status ${initialStatus}).`,
     });
 
     this.logger.info('whatsapp_stock_request_created', {
