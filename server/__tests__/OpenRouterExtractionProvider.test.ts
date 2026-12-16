@@ -207,6 +207,60 @@ describe('OpenRouterExtractionProvider', () => {
     ).rejects.not.toThrow('private upstream response body');
   });
 
+  it('repete em modo JSON simples quando o modelo não suporta structured output', async () => {
+    const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) => {
+      if (fetchMock.mock.calls.length === 1) {
+        // Modelo gratuito sem suporte a json_schema: HTTP 200 com corpo vazio.
+        return new Response('', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(BASE_PAYLOAD) } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const provider = new OpenRouterExtractionProvider({
+      apiKey: 'test-openrouter-key',
+      model: 'nvidia/nemotron-3.5-super-vl:free',
+      maxRetries: 0,
+      fetchImpl: fetchMock as typeof fetch,
+    });
+
+    const result = await provider.extract({
+      transcription: 'Saída de cinco sacos de milho.',
+      catalogSummary: CATALOG,
+    });
+
+    expect(result.payload.quantity).toBe(5);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const firstRequest = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    const secondRequest = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(firstRequest.response_format.type).toBe('json_schema');
+    expect(firstRequest.provider).toEqual({ require_parameters: true });
+    expect(secondRequest.response_format.type).toBe('json_object');
+    expect(secondRequest.provider).toBeUndefined();
+  });
+
+  it('não repete a chamada quando o OpenRouter responde erro de autenticação', async () => {
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>) =>
+        new Response(JSON.stringify({ error: { message: 'invalid api key' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        })
+    );
+    const provider = new OpenRouterExtractionProvider({
+      apiKey: 'test-openrouter-key',
+      maxRetries: 0,
+      fetchImpl: fetchMock as typeof fetch,
+    });
+
+    await expect(
+      provider.extract({ transcription: 'texto', catalogSummary: CATALOG })
+    ).rejects.toThrow('HTTP 401');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('repete uma tentativa após erro transitório e retorna a resposta estruturada', async () => {
     const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) => {
       if (fetchMock.mock.calls.length === 1) {

@@ -127,10 +127,13 @@ export interface StockExtractionProvider {
 
 export class ExtractionUpstreamError extends Error {
   public readonly statusCode: number;
-  constructor(message: string, statusCode = 502) {
+  /** Status HTTP original do OpenRouter (quando houve resposta), para decisões de fallback. */
+  public readonly upstreamStatus?: number;
+  constructor(message: string, statusCode = 502, upstreamStatus?: number) {
     super(message);
     this.name = 'ExtractionUpstreamError';
     this.statusCode = statusCode;
+    this.upstreamStatus = upstreamStatus;
   }
 }
 
@@ -457,35 +460,83 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       `\nTranscrição do vendedor:\n"""${input.transcription}"""`,
     ].join('\n');
 
+    // 1ª tentativa: structured output estrito (melhor precisão quando o modelo suporta).
+    try {
+      const payload = await this.requestExtraction({
+        systemPrompt,
+        userPrompt,
+        structured: true,
+      });
+      return { payload, model: this.model };
+    } catch (structuredError) {
+      const isExtractionError = structuredError instanceof ExtractionUpstreamError;
+      const status = isExtractionError ? structuredError.statusCode : 0;
+      const upstreamStatus = isExtractionError
+        ? structuredError.upstreamStatus
+        : undefined;
+      // Fallback apenas quando o problema é de formato/capacidade do modelo:
+      // resposta 200 não interpretável ou JSON fora do schema (422).
+      // Autenticação (401/403), limite (429), indisponibilidade (5xx) e falhas
+      // de rede não devem ser mascarados por uma segunda chamada.
+      const canFallback =
+        status === 422 || (status === 502 && upstreamStatus === 200);
+      if (!canFallback) {
+        throw structuredError;
+      }
+
+      const payload = await this.requestExtraction({
+        systemPrompt,
+        userPrompt,
+        structured: false,
+      });
+      return { payload, model: this.model };
+    }
+  }
+
+  private async requestExtraction(params: {
+    systemPrompt: string;
+    userPrompt: string;
+    structured: boolean;
+  }): Promise<ExtractedStockPayload> {
+    const requestBody: Record<string, unknown> = {
+      model: this.model,
+      temperature: 0,
+      messages: [
+        { role: 'system', content: params.systemPrompt },
+        { role: 'user', content: params.userPrompt },
+      ],
+    };
+
+    if (params.structured) {
+      requestBody.provider = { require_parameters: true };
+      requestBody.response_format = {
+        type: 'json_schema',
+        json_schema: {
+          name: 'stock_request_extraction',
+          strict: true,
+          schema: extractionJsonSchema,
+        },
+      };
+    } else {
+      // Modo compatível: o prompt já exige JSON e o parser extrai o objeto da resposta.
+      requestBody.response_format = { type: 'json_object' };
+    }
+
     const response = await this.requestWithRetries(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model: this.model,
-        temperature: 0,
-        provider: { require_parameters: true },
-        response_format: {
-          type: 'json_schema',
-          json_schema: {
-            name: 'stock_request_extraction',
-            strict: true,
-            schema: extractionJsonSchema,
-          },
-        },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
+      body: JSON.stringify(requestBody),
     });
 
     if (!response.ok) {
+      // Nunca propaga o corpo do provedor (pode conter dados sensíveis).
       throw new ExtractionUpstreamError(
         `Falha ao consultar OpenRouter (HTTP ${response.status}).`,
-        502
+        response.status === 429 ? 429 : 502,
+        response.status
       );
     }
 
@@ -496,8 +547,9 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       body = (await response.json()) as typeof body;
     } catch {
       throw new ExtractionUpstreamError(
-        'OpenRouter retornou uma resposta inválida.',
-        502
+        `OpenRouter retornou uma resposta inválida (HTTP ${response.status}, tipo ${response.headers.get('content-type') ?? 'desconhecido'}).`,
+        502,
+        response.status
       );
     }
 
@@ -505,14 +557,16 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
     if (message?.refusal) {
       throw new ExtractionUpstreamError(
         'Modelo de extração não processou a solicitação.',
-        422
+        422,
+        200
       );
     }
     const rawContent = message?.content;
     if (typeof rawContent !== 'string' || !rawContent.trim()) {
       throw new ExtractionUpstreamError(
         'Modelo de extração não retornou conteúdo JSON.',
-        502
+        502,
+        200
       );
     }
 
@@ -524,7 +578,8 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
     } catch {
       throw new ExtractionUpstreamError(
         'Resposta do modelo não está em JSON válido.',
-        422
+        422,
+        200
       );
     }
 
@@ -534,13 +589,11 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
     if (!validated.success) {
       throw new ExtractionUpstreamError(
         `Resposta do modelo incompatível com o schema (${describeSchemaIssues(validated.error)}).`,
-        422
+        422,
+        200
       );
     }
 
-    return {
-      payload: validated.data,
-      model: this.model,
-    };
+    return validated.data;
   }
 }
