@@ -504,7 +504,14 @@ export class FirestoreRestStockGateway implements StockExecutionGateway {
       throw new StockExecutionError('Pedido sem itens não pode ser gravado.', 400);
     }
 
-    const orderId = generateDocId('ord');
+    // ID determinístico por solicitação: se a mesma proposta for reprocessada
+    // após falha de rede ou reinício, a gravação colide com o documento já
+    // existente (currentDocument exists:false -> 409) em vez de duplicar o pedido.
+    const orderId = `ord_wa_${crypto
+      .createHash('sha256')
+      .update(input.requestId)
+      .digest('hex')
+      .slice(0, 20)}`;
     const auditId = generateDocId('aud');
     const orderNumber = sanitizeText(input.orderNumber, 32);
     const actorEmail = input.actorEmail.toLowerCase();
@@ -704,7 +711,7 @@ export class FirestoreRestStockGateway implements StockExecutionGateway {
 
     if (commitRes.status === 409 || commitRes.status === 412) {
       throw new StockExecutionError(
-        'Conflito de concorrência ao criar o pedido. Tente novamente.',
+        'Já existe um pedido gerado para esta solicitação (ou conflito de concorrência). Verifique a lista de pedidos antes de tentar novamente.',
         409
       );
     }

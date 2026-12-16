@@ -121,6 +121,9 @@ export function bootstrapWhatsAppServer() {
     stockGateway,
     sendReply,
     whatsappReplyOnDecision: env.whatsappReplyOnDecision,
+    corsAllowedOrigins: env.corsAllowedOrigins,
+    webhookRateLimitPerMinute: env.webhookRateLimitPerMinute,
+    apiRateLimitPerMinute: env.apiRateLimitPerMinute,
     diagnosticsConfig: {
       webhookPublicUrl: env.wahaWebhookPublicUrl,
       webhookSecretConfigured: Boolean(env.whatsappWebhookSecret),
@@ -149,13 +152,28 @@ async function startFullStackServer() {
     });
   }
 
-  app.listen(listenPort, '0.0.0.0', () => {
+  const httpServer = app.listen(listenPort, '0.0.0.0', () => {
     logger.info('agro_real_server_started', {
       port: listenPort,
       provider: env.whatsappProvider,
       mode: process.env.NODE_ENV === 'production' ? 'production' : 'development',
     });
   });
+
+  // Encerramento gracioso para Docker (SIGTERM) e Ctrl+C (SIGINT): para de
+  // aceitar novas conexões, finaliza as em andamento e encerra o processo.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info('agro_real_server_shutdown', { signal });
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 const isDirectEntry =

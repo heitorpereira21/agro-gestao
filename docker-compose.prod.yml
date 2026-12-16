@@ -1,0 +1,90 @@
+# ---------------------------------------------------------------------------
+# Agro Real Gestão — produção na VPS (Ubuntu 24/26 + Docker)
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Serviços:
+#   app  -> backend Express + frontend compilado (porta interna 3001)
+#   waha -> WhatsApp HTTP API (porta interna 3000, acesso ao dashboard só local)
+#
+# Arquivos de ambiente (NÃO versionados):
+#   .env      -> configuração do backend
+#   waha.env  -> WAHA_API_KEY, WAHA_DASHBOARD_USERNAME, WAHA_DASHBOARD_PASSWORD
+# ---------------------------------------------------------------------------
+name: agro-real
+
+services:
+  waha:
+    image: devlikeapro/waha
+    # Recomenda-se fixar a tag testada após a homologação (ex.: devlikeapro/waha:2026.x).
+    restart: unless-stopped
+    env_file:
+      - waha.env
+    volumes:
+      # Persistência da sessão do WhatsApp entre reinícios e recriações.
+      - waha_sessions:/app/.sessions
+    ports:
+      # Dashboard do WAHA acessível apenas na própria VPS (use túnel SSH).
+      - "127.0.0.1:3000:3000"
+    networks:
+      - agro_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/sessions').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      # Dentro da rede Docker o WAHA é acessado pelo nome do serviço.
+      WAHA_BASE_URL: http://waha:3000
+      # Caminho absoluto no volume persistente (nunca dentro da imagem).
+      STOCK_REQUESTS_STORE_PATH: /app/data/stock-requests.json
+    ports:
+      # Atrás de proxy reverso (Nginx/Caddy). Troque para 0.0.0.0:3001 somente
+      # se não houver proxy.
+      - "127.0.0.1:3001:3001"
+    volumes:
+      # Fila de propostas, auditorias e dados de referência sobrevivem a recriações.
+      - app_data:/app/data
+    depends_on:
+      waha:
+        condition: service_healthy
+    stop_grace_period: 15s
+    networks:
+      - agro_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+volumes:
+  waha_sessions:
+  app_data:
+
+networks:
+  agro_net:
+    driver: bridge

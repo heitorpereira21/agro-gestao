@@ -1,4 +1,5 @@
 import { OperationalClassification, UserRole } from '../domain/types';
+import { apiUrl } from '../lib/apiBase';
 
 export type WhatsAppOperationType =
   | 'ENTRADA'
@@ -180,7 +181,7 @@ export interface WhatsAppDiagnosticsSnapshot {
 export async function fetchWhatsAppDiagnostics(
   idToken: string
 ): Promise<WhatsAppDiagnosticsSnapshot> {
-  const res = await fetch('/api/whatsapp/diagnostics', {
+  const res = await fetch(apiUrl('/api/whatsapp/diagnostics'), {
     method: 'GET',
     headers: { Authorization: `Bearer ${idToken}` },
   });
@@ -264,7 +265,7 @@ export async function fetchWhatsAppRequests(
   status?: WhatsAppRequestStatus
 ): Promise<WhatsAppStockRequestRecord[]> {
   const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-  const res = await fetch(`/api/whatsapp/stock-requests${qs}`, {
+  const res = await fetch(apiUrl(`/api/whatsapp/stock-requests${qs}`), {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${idToken}`,
@@ -284,7 +285,7 @@ export async function fetchWhatsAppAudits(
   idToken: string,
   limit = 100
 ): Promise<WhatsAppServerAuditEntry[]> {
-  const res = await fetch(`/api/whatsapp/audits?limit=${encodeURIComponent(String(limit))}`, {
+  const res = await fetch(apiUrl(`/api/whatsapp/audits?limit=${encodeURIComponent(String(limit))}`), {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${idToken}`,
@@ -301,7 +302,7 @@ export async function syncWhatsAppReferenceData(
   idToken: string,
   payload: ReferenceSyncPayload
 ): Promise<{ ok: boolean; staffCount: number; productCount: number }> {
-  const res = await fetch('/api/whatsapp/reference-sync', {
+  const res = await fetch(apiUrl('/api/whatsapp/reference-sync'), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${idToken}`,
@@ -324,7 +325,7 @@ export async function submitWhatsAppReviewDecision(
   payload: ReviewDecisionPayload
 ): Promise<ReviewDecisionResponse> {
   const res = await fetch(
-    `/api/whatsapp/stock-requests/${encodeURIComponent(requestId)}/review`,
+    apiUrl(`/api/whatsapp/stock-requests/${encodeURIComponent(requestId)}/review`),
     {
       method: 'POST',
       headers: {

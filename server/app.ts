@@ -18,6 +18,7 @@ import {
   StockRequestRepository,
 } from './repositories/StockRequestRepository';
 import { WahaDiagnosticsSnapshot } from './types/whatsappAudio';
+import { createCorsMiddleware, createRateLimiter } from './utils/httpGuards';
 import {
   FirestoreRestStockGateway,
   StockExecutionError,
@@ -111,6 +112,10 @@ export interface CreateWhatsAppAudioAppDeps {
   /** Envia confirmação curta ao vendedor após decisão administrativa (best-effort). */
   sendReply?: WhatsAppReplySender;
   whatsappReplyOnDecision?: boolean;
+  /** Origens autorizadas para CORS (vazio = mesma origem apenas). */
+  corsAllowedOrigins?: string[];
+  webhookRateLimitPerMinute?: number;
+  apiRateLimitPerMinute?: number;
   /** Dados expostos na rotina de diagnóstico do WhatsApp. */
   diagnosticsConfig?: {
     webhookPublicUrl: string;
@@ -122,6 +127,20 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  app.use(createCorsMiddleware(deps.corsAllowedOrigins ?? []));
+
+  const webhookLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: deps.webhookRateLimitPerMinute ?? 300,
+    label: 'webhook do WhatsApp',
+  });
+  const apiLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: deps.apiRateLimitPerMinute ?? 120,
+    label: 'API administrativa',
+  });
+  app.use('/api/whatsapp', apiLimiter);
 
   const stockGateway = deps.stockGateway ?? new FirestoreRestStockGateway();
   const reviewService =
@@ -150,6 +169,7 @@ export function createWhatsAppAudioApp(deps: CreateWhatsAppAudioAppDeps): Expres
   // Raw body middleware preserves exact bytes for HMAC webhook signature validation
   app.post(
     '/api/webhooks/whatsapp',
+    webhookLimiter,
     express.raw({ type: '*/*', limit: '2mb' }),
     async (req: Request, res: Response, next: NextFunction) => {
       try {

@@ -1,0 +1,16 @@
+node_modules
+dist
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+waha.env
+sessions
+server/data
+coverage
+*.log
+legacy_sources
+docs
+*.md
+!README.md

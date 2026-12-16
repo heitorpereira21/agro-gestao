@@ -49,6 +49,12 @@ const serverEnvSchema = z.object({
   STOCK_REQUESTS_STORE_PATH: z.string().trim().default('server/data/stock-requests.json'),
   ADMIN_ALLOWED_EMAILS: z.string().default('hpff999@gmail.com'),
   ALLOW_ADMIN_SELF_APPROVAL: z.string().default('false'),
+
+  // Origens autorizadas para chamadas de API cross-origin (ex.: app desktop).
+  // Vazio = sem CORS (somente mesma origem), que é o padrão da implantação web.
+  CORS_ALLOWED_ORIGINS: z.string().default(''),
+  WEBHOOK_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).max(100000).default(300),
+  API_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).max(100000).default(120),
 });
 
 function parseBoolFlag(raw: string, fallback = false): boolean {
@@ -106,6 +112,10 @@ export interface ServerEnv {
   stockRequestsStorePath: string;
   adminAllowedEmails: string[];
   allowAdminSelfApproval: boolean;
+
+  corsAllowedOrigins: string[];
+  webhookRateLimitPerMinute: number;
+  apiRateLimitPerMinute: number;
 }
 
 export function loadServerEnv(source: Record<string, string | undefined> = process.env): ServerEnv {
@@ -167,5 +177,11 @@ export function loadServerEnv(source: Record<string, string | undefined> = proce
       .map((e) => e.trim().toLowerCase())
       .filter(Boolean),
     allowAdminSelfApproval: parseBoolFlag(parsed.ALLOW_ADMIN_SELF_APPROVAL, false),
+
+    corsAllowedOrigins: parsed.CORS_ALLOWED_ORIGINS.split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+    webhookRateLimitPerMinute: parsed.WEBHOOK_RATE_LIMIT_PER_MINUTE,
+    apiRateLimitPerMinute: parsed.API_RATE_LIMIT_PER_MINUTE,
   };
 }
