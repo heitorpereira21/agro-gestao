@@ -460,43 +460,49 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       `\nTranscrição do vendedor:\n"""${input.transcription}"""`,
     ].join('\n');
 
-    // 1ª tentativa: structured output estrito (melhor precisão quando o modelo suporta).
-    try {
-      const payload = await this.requestExtraction({
-        systemPrompt,
-        userPrompt,
-        structured: true,
-      });
-      return { payload, model: this.model };
-    } catch (structuredError) {
-      const isExtractionError = structuredError instanceof ExtractionUpstreamError;
-      const status = isExtractionError ? structuredError.statusCode : 0;
-      const upstreamStatus = isExtractionError
-        ? structuredError.upstreamStatus
-        : undefined;
-      // Fallback apenas quando o problema é de formato/capacidade do modelo:
-      // resposta 200 não interpretável ou JSON fora do schema (422).
-      // Autenticação (401/403), limite (429), indisponibilidade (5xx) e falhas
-      // de rede não devem ser mascarados por uma segunda chamada.
-      const canFallback =
-        status === 422 || (status === 502 && upstreamStatus === 200);
-      if (!canFallback) {
-        throw structuredError;
-      }
+    // Tentativas em ordem decrescente de exigência do provedor:
+    //  1. structured output estrito (melhor precisão quando suportado);
+    //  2. JSON mode (json_object);
+    //  3. texto puro — o prompt já exige JSON e o parser extrai o objeto.
+    // Só avança quando o problema é de formato/capacidade do modelo;
+    // autenticação, limite, indisponibilidade e rede são propagados.
+    const modes: Array<'structured' | 'json_object' | 'plain'> = [
+      'structured',
+      'json_object',
+      'plain',
+    ];
 
-      const payload = await this.requestExtraction({
-        systemPrompt,
-        userPrompt,
-        structured: false,
-      });
-      return { payload, model: this.model };
+    let lastError: unknown = null;
+    for (const mode of modes) {
+      try {
+        const payload = await this.requestExtraction({
+          systemPrompt,
+          userPrompt,
+          mode,
+        });
+        return { payload, model: this.model };
+      } catch (error) {
+        lastError = error;
+        const isExtractionError = error instanceof ExtractionUpstreamError;
+        const status = isExtractionError ? error.statusCode : 0;
+        const upstreamStatus = isExtractionError ? error.upstreamStatus : undefined;
+        const canFallback =
+          status === 422 || (status === 502 && upstreamStatus === 200);
+        if (!canFallback) {
+          throw error;
+        }
+      }
     }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new ExtractionUpstreamError('Falha ao interpretar a mensagem.', 502);
   }
 
   private async requestExtraction(params: {
     systemPrompt: string;
     userPrompt: string;
-    structured: boolean;
+    mode: 'structured' | 'json_object' | 'plain';
   }): Promise<ExtractedStockPayload> {
     const requestBody: Record<string, unknown> = {
       model: this.model,
@@ -507,7 +513,7 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       ],
     };
 
-    if (params.structured) {
+    if (params.mode === 'structured') {
       requestBody.provider = { require_parameters: true };
       requestBody.response_format = {
         type: 'json_schema',
@@ -517,7 +523,7 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
           schema: extractionJsonSchema,
         },
       };
-    } else {
+    } else if (params.mode === 'json_object') {
       // Modo compatível: o prompt já exige JSON e o parser extrai o objeto da resposta.
       requestBody.response_format = { type: 'json_object' };
     }

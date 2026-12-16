@@ -207,10 +207,10 @@ describe('OpenRouterExtractionProvider', () => {
     ).rejects.not.toThrow('private upstream response body');
   });
 
-  it('repete em modo JSON simples quando o modelo não suporta structured output', async () => {
+  it('degrada de structured output para json_object e depois texto puro', async () => {
     const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) => {
-      if (fetchMock.mock.calls.length === 1) {
-        // Modelo gratuito sem suporte a json_schema: HTTP 200 com corpo vazio.
+      if (fetchMock.mock.calls.length <= 2) {
+        // Modelo gratuito sem suporte a response_format: HTTP 200 com corpo vazio.
         return new Response('', { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return new Response(
@@ -231,14 +231,17 @@ describe('OpenRouterExtractionProvider', () => {
     });
 
     expect(result.payload.quantity).toBe(5);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
     const firstRequest = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     const secondRequest = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    const thirdRequest = JSON.parse(String(fetchMock.mock.calls[2][1]?.body));
     expect(firstRequest.response_format.type).toBe('json_schema');
     expect(firstRequest.provider).toEqual({ require_parameters: true });
     expect(secondRequest.response_format.type).toBe('json_object');
     expect(secondRequest.provider).toBeUndefined();
+    expect(thirdRequest.response_format).toBeUndefined();
+    expect(thirdRequest.provider).toBeUndefined();
   });
 
   it('não repete a chamada quando o OpenRouter responde erro de autenticação', async () => {
