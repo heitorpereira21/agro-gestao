@@ -70,24 +70,46 @@ function resolveIntent(req: WhatsAppStockRequestRecord): 'PEDIDO' | 'MOVIMENTACA
   return req.intent ?? req.extractedData.intent ?? 'MOVIMENTACAO_ESTOQUE';
 }
 
+/**
+ * Regra de negócio (opção B, acordada com o cliente): a proposta é um pedido
+ * comercial quando a intenção é PEDIDO, a operação é VENDA, ou há cliente e
+ * preço identificados. Deve ser idêntica à regra do backend
+ * (StockRequestReviewService.isOrderProposal).
+ */
+function isOrderProposal(req: WhatsAppStockRequestRecord): boolean {
+  return (
+    resolveIntent(req) === 'PEDIDO' ||
+    req.extractedData.operation === 'VENDA' ||
+    (Boolean(req.extractedData.customerQuery) &&
+      typeof req.extractedData.unitPriceCents === 'number')
+  );
+}
+
 function buildInitialOrderDraft(req: WhatsAppStockRequestRecord): OrderDraft {
   const sourceItems = req.extractedData.validatedItems ?? [];
-  return {
-    clientId: '',
-    items:
-      sourceItems.length > 0
-        ? sourceItems.map((item) => ({
-            productId: item.matchedProduct?.id ?? '',
-            quantityInput:
-              item.quantity !== null && item.quantity > 0 ? String(item.quantity) : '',
-          }))
-        : [{ productId: '', quantityInput: '' }],
-  };
+  const items =
+    sourceItems.length > 0
+      ? sourceItems.map((item) => ({
+          productId: item.matchedProduct?.id ?? '',
+          quantityInput:
+            item.quantity !== null && item.quantity > 0 ? String(item.quantity) : '',
+        }))
+      : req.extractedData.matchedProduct && req.extractedData.quantity
+        ? [
+            {
+              productId: req.extractedData.matchedProduct.id,
+              quantityInput: String(req.extractedData.quantity),
+            },
+          ]
+        : [{ productId: '', quantityInput: '' }];
+  return { clientId: '', items };
 }
 
 const OPERATION_LABELS: Record<WhatsAppOperationType, string> = {
   ENTRADA: 'Entrada no Estoque',
   SAIDA: 'Saída de Estoque',
+  VENDA: 'Venda (gera pedido)',
+  DEVOLUCAO: 'Devolução',
   TRANSFERENCIA: 'Transferência entre Depósitos',
   AJUSTE: 'Ajuste de Inventário',
   NECESSIDADE_COMPRA: 'Necessidade de Compra (Sem Movimentação)',
@@ -236,7 +258,7 @@ export const WhatsAppStockReviewView: React.FC = () => {
           for (const req of fetchedRequests) {
             if (
               (!next[req.id] || req.status !== 'PENDENTE_APROVACAO') &&
-              resolveIntent(req) === 'PEDIDO'
+              isOrderProposal(req)
             ) {
               next[req.id] = buildInitialOrderDraft(req);
             }
@@ -456,7 +478,7 @@ export const WhatsAppStockReviewView: React.FC = () => {
   const handleConfirmApproval = async () => {
     if (!confirmApproveReq || !firebaseUser) return;
     const req = confirmApproveReq;
-    const isOrder = resolveIntent(req) === 'PEDIDO';
+    const isOrder = isOrderProposal(req);
     const draft = drafts[req.id] ?? buildInitialDraft(req);
 
     if (isOrder) {
@@ -619,7 +641,7 @@ export const WhatsAppStockReviewView: React.FC = () => {
                 rows: requests.map((req) => [
                   formatDateTimeBR(req.receivedAtIso),
                   req.senderName,
-                  resolveIntent(req) === 'PEDIDO' ? 'Pedido' : req.extractedData.operation,
+                  isOrderProposal(req) ? 'Pedido' : req.extractedData.operation,
                   req.status,
                   req.extractedData.matchedProduct?.name ??
                     (req.extractedData.validatedItems?.length
@@ -777,7 +799,7 @@ export const WhatsAppStockReviewView: React.FC = () => {
             const selectedProduct = draft.productId
               ? productById.get(draft.productId)
               : undefined;
-            const isOrder = resolveIntent(req) === 'PEDIDO';
+            const isOrder = isOrderProposal(req);
             const orderDraft = orderDrafts[req.id] ?? buildInitialOrderDraft(req);
             const requiresManualProductDisambiguation =
               !isOrder &&
@@ -840,7 +862,7 @@ export const WhatsAppStockReviewView: React.FC = () => {
                       Confiança IA: <strong>{confidencePct}%</strong>
                     </span>
 
-                    {resolveIntent(req) === 'PEDIDO' && (
+                    {isOrder && (
                       <span className="inline-flex items-center gap-1 rounded-md bg-[#EFF4FA] border border-[#C8DAEE] px-2 py-0.5 font-semibold text-[#103E70] whitespace-nowrap">
                         Pedido comercial
                       </span>
@@ -1494,7 +1516,7 @@ export const WhatsAppStockReviewView: React.FC = () => {
         title="Confirmar Aprovação Administrativa"
         confirmLabel="Confirmar Aprovação"
         description={
-          confirmApproveReq && resolveIntent(confirmApproveReq) === 'PEDIDO'
+          confirmApproveReq && isOrderProposal(confirmApproveReq)
             ? (() => {
                 const draft = orderDrafts[confirmApproveReq.id] ?? buildInitialOrderDraft(confirmApproveReq);
                 const client = visibleClients.find((c) => c.id === draft.clientId);

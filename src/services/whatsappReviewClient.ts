@@ -4,6 +4,8 @@ import { apiUrl } from '../lib/apiBase';
 export type WhatsAppOperationType =
   | 'ENTRADA'
   | 'SAIDA'
+  | 'VENDA'
+  | 'DEVOLUCAO'
   | 'TRANSFERENCIA'
   | 'AJUSTE'
   | 'NECESSIDADE_COMPRA'

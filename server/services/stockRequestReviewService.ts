@@ -251,8 +251,19 @@ export class StockRequestReviewService {
         // ------------------------------------------------------------------
         // ORDER PATH: registra PEDIDO comercial sem baixar estoque.
         // A baixa só acontece no faturamento do pedido (fluxo de pedidos).
+        //
+        // Regra de negócio (opção B acordada com o cliente):
+        // vira pedido quando a intenção é PEDIDO, quando a operação é VENDA,
+        // ou quando a mensagem identifica venda com cliente E preço.
+        // Saídas operacionais (SAIDA) continuam como movimentação direta.
         // ------------------------------------------------------------------
-        if (currentIntent === 'PEDIDO') {
+        const isOrderProposal =
+          currentIntent === 'PEDIDO' ||
+          current.extractedData.operation === 'VENDA' ||
+          (Boolean(current.extractedData.customerQuery) &&
+            typeof current.extractedData.unitPriceCents === 'number');
+
+        if (isOrderProposal) {
           return await this.approveOrderRequest({
             requestId,
             current,
@@ -596,6 +607,14 @@ export class StockRequestReviewService {
       for (const item of current.extractedData.validatedItems ?? []) {
         if (item.matchedProduct && item.quantity !== null) {
           rawItems.push({ productId: item.matchedProduct.id, quantity: item.quantity });
+        }
+      }
+      // Venda de item único (ex.: "vendi 3 bicos por 150 cada"): usa os campos únicos.
+      if (rawItems.length === 0) {
+        const singleProduct = current.extractedData.matchedProduct;
+        const singleQuantity = current.extractedData.quantity;
+        if (singleProduct && singleQuantity !== null && singleQuantity > 0) {
+          rawItems.push({ productId: singleProduct.id, quantity: singleQuantity });
         }
       }
     }

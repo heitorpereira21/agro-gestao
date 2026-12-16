@@ -110,48 +110,51 @@ class FakeTranscriptionProvider {
   }
 }
 
+const ORDER_EXTRACTION: ExtractedStockPayload = {
+  operation: 'VENDA',
+  intent: 'PEDIDO',
+  productQuery: 'bico verde',
+  matchedProductId: null,
+  matchedProductCode: null,
+  quantity: null,
+  unit: null,
+  customerQuery: 'Fazenda Boa Vista',
+  unitPrice: null,
+  items: [
+    {
+      productQuery: 'bico verde',
+      matchedProductId: 'prod_a',
+      matchedProductCode: 'A-001',
+      quantity: 2,
+      unit: 'UN',
+      notes: null,
+    },
+    {
+      productQuery: 'mangueira',
+      matchedProductId: 'prod_b',
+      matchedProductCode: 'B-002',
+      quantity: 1,
+      unit: 'UN',
+      notes: null,
+    },
+  ],
+  notes: 'Entrega na fazenda',
+  ambiguities: [],
+  missingInformation: [],
+  confidence: 0.93,
+};
+
 class FakeExtractionProvider {
+  private readonly payload: ExtractedStockPayload;
+  constructor(payload: ExtractedStockPayload = ORDER_EXTRACTION) {
+    this.payload = payload;
+  }
   async extract(): Promise<{ payload: ExtractedStockPayload; model: string }> {
-    return {
-      payload: {
-        operation: 'VENDA',
-        intent: 'PEDIDO',
-        productQuery: 'bico verde',
-        matchedProductId: null,
-        matchedProductCode: null,
-        quantity: null,
-        unit: null,
-        customerQuery: 'Fazenda Boa Vista',
-        unitPrice: null,
-        items: [
-          {
-            productQuery: 'bico verde',
-            matchedProductId: 'prod_a',
-            matchedProductCode: 'A-001',
-            quantity: 2,
-            unit: 'UN',
-            notes: null,
-          },
-          {
-            productQuery: 'mangueira',
-            matchedProductId: 'prod_b',
-            matchedProductCode: 'B-002',
-            quantity: 1,
-            unit: 'UN',
-            notes: null,
-          },
-        ],
-        notes: 'Entrega na fazenda',
-        ambiguities: [],
-        missingInformation: [],
-        confidence: 0.93,
-      },
-      model: 'fake-model',
-    };
+    return { payload: this.payload, model: 'fake-model' };
   }
 }
 
-async function createOrderHarness() {
+async function createOrderHarness(options?: { extraction?: ExtractedStockPayload }) {
   const repository = new FileStockRequestRepository(':memory:', {
     staff: [...STAFF],
     products: [...CATALOG],
@@ -162,13 +165,15 @@ async function createOrderHarness() {
   );
 
   const committedOrders: CommitOrderApprovalInput[] = [];
+  const committedMovements: unknown[] = [];
   let commitDelayMs = 0;
 
   const stockGateway: StockExecutionGateway = {
     getProduct: vi.fn(async ({ productId }) => liveProducts.get(productId) ?? null),
     getClient: vi.fn(async ({ clientId }) => (clientId === CLIENT.id ? { ...CLIENT } : null)),
-    commitStockApproval: vi.fn(async () => {
-      throw new Error('Estoque NÃO deve ser alterado na aprovação de pedido.');
+    commitStockApproval: vi.fn(async (input) => {
+      committedMovements.push(input);
+      return { movementId: 'mov_stock_01', auditId: 'aud_stock_01' };
     }),
     commitOrderApproval: vi.fn(async (input) => {
       if (commitDelayMs > 0) {
@@ -193,7 +198,7 @@ async function createOrderHarness() {
   const intakeService = new WhatsAppAudioIntakeService({
     adapter,
     transcriptionProvider: new FakeTranscriptionProvider(),
-    extractionProvider: new FakeExtractionProvider(),
+    extractionProvider: new FakeExtractionProvider(options?.extraction),
     repository,
     logger: createSafeLogger(),
   });
@@ -225,6 +230,7 @@ async function createOrderHarness() {
     repository,
     stockGateway,
     committedOrders,
+    committedMovements,
     setCommitDelay: (ms: number) => {
       commitDelayMs = ms;
     },
@@ -363,5 +369,93 @@ describe('Pedido por áudio/texto integrado ao estoque', () => {
 
     expect([r1.status, r2.status].sort((a, b) => a - b)).toEqual([200, 409]);
     expect(ctx.committedOrders).toHaveLength(1);
+  });
+
+  it('venda com cliente e preço gera pedido (regra B) sem baixar estoque', async () => {
+    const ctx = await createOrderHarness({
+      extraction: {
+        operation: 'VENDA',
+        intent: 'MOVIMENTACAO_ESTOQUE',
+        productQuery: 'bico verde',
+        matchedProductId: 'prod_a',
+        matchedProductCode: 'A-001',
+        quantity: 2,
+        unit: 'UN',
+        customerQuery: 'Fazenda Boa Vista',
+        unitPrice: 150,
+        items: [],
+        notes: 'Venda no balcão',
+        ambiguities: [],
+        missingInformation: [],
+        confidence: 0.9,
+      },
+    });
+    servers.push(ctx.server);
+
+    const requestId = await seedOrderRequest(ctx.baseUrl, 'wamid.sale.001');
+    const res = await fetch(`${ctx.baseUrl}/api/whatsapp/stock-requests/${requestId}/review`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin-token', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        decision: 'APROVADA',
+        reviewNotes: 'Venda confirmada com o cliente.',
+        correction: { clientId: CLIENT.id },
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      stockMutated: boolean;
+      orderId?: string;
+      orderNumber?: string;
+    };
+    expect(body.stockMutated).toBe(false);
+    expect(body.orderId).toBe('ord_test_01');
+    expect(body.orderNumber).toMatch(/^PED-WA-/);
+
+    // A venda vira pedido comercial: estoque intocado (baixa ocorre no faturamento).
+    expect(ctx.stockGateway.commitStockApproval).not.toHaveBeenCalled();
+    expect(ctx.committedOrders).toHaveLength(1);
+    expect(ctx.committedOrders[0].items).toHaveLength(1);
+    expect(ctx.committedOrders[0].items[0].quantity).toBe(2);
+    expect(ctx.committedOrders[0].items[0].unitPriceCents).toBe(15000); // preço de tabela
+  });
+
+  it('saída operacional (SAIDA, sem cliente/preço) continua como movimentação direta', async () => {
+    const ctx = await createOrderHarness({
+      extraction: {
+        operation: 'SAIDA',
+        intent: 'MOVIMENTACAO_ESTOQUE',
+        productQuery: 'bico verde',
+        matchedProductId: 'prod_a',
+        matchedProductCode: 'A-001',
+        quantity: 1,
+        unit: 'UN',
+        customerQuery: null,
+        unitPrice: null,
+        items: [],
+        notes: '',
+        ambiguities: [],
+        missingInformation: [],
+        confidence: 0.9,
+      },
+    });
+    servers.push(ctx.server);
+
+    const requestId = await seedOrderRequest(ctx.baseUrl, 'wamid.exit.001');
+    const res = await fetch(`${ctx.baseUrl}/api/whatsapp/stock-requests/${requestId}/review`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin-token', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        decision: 'APROVADA',
+        reviewNotes: 'Retirada operacional conferida.',
+        correction: { productId: 'prod_a', quantity: 1 },
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { stockMutated: boolean };
+    expect(body.stockMutated).toBe(true);
+    expect(ctx.committedOrders).toHaveLength(0);
   });
 });
