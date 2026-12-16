@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import express, { Express, NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 import { OperationalClassification, UserRole } from '../src/domain/types';
-import { ExtractionUpstreamError } from './adapters/ai/OpenRouterExtractionProvider';
+import { ExtractionUpstreamError } from './adapters/ai/GroqExtractionProvider';
 import { TranscriptionUpstreamError } from './adapters/ai/TranscriptionProvider';
 import { AudioValidationError } from './adapters/whatsapp/mediaDownloadGuard';
 import { WhatsAppAdapter } from './adapters/whatsapp/WhatsAppAdapter';

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OperationalClassification, UserRole } from '../../src/domain/types';
-import { OpenRouterExtractionProvider } from '../adapters/ai/OpenRouterExtractionProvider';
+
 import { OpenAiCompatibleTranscriptionProvider } from '../adapters/ai/TranscriptionProvider';
 import { HmacWebhookAdapter } from '../adapters/whatsapp/HmacWebhookAdapter';
 import { createWhatsAppAudioApp } from '../app';

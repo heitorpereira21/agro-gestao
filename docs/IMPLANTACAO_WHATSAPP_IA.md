@@ -6,7 +6,7 @@ O fluxo final é:
 
 1. Um vendedor envia texto ou áudio pelo WhatsApp para o **número único da empresa**.
 2. O WAHA recebe a mensagem e dispara o webhook no backend.
-3. O backend resolve o remetente (`@c.us` ou `@lid`) e identifica o vendedor pelo telefone, transcreve áudio (se houver) e interpreta a intenção via OpenRouter (IA).
+3. O backend resolve o remetente (`@c.us` ou `@lid`) e identifica o vendedor pelo telefone, transcreve áudio (se houver) e interpreta a intenção via Groq (IA).
 4. Uma **proposta pendente** é criada no banco — o estoque **não** é alterado ainda.
 5. O administrador revisa e aprova ou rejeita pela tela do sistema.
 6. Somente após aprovação o estoque é atualizado, com trilha de auditoria completa.
@@ -142,12 +142,10 @@ WHATSAPP_REPLY_ENABLED="false"
 WHATSAPP_REPLY_ON_RECEIVE="true"
 WHATSAPP_REPLY_ON_DECISION="true"
 
-# OpenRouter (IA — interpretação de intenção)
-OPENROUTER_API_KEY="sua_chave_openrouter"
-OPENROUTER_BASE_URL="https://openrouter.ai/api/v1"
-OPENROUTER_MODEL="google/gemini-2.5-flash"
-OPENROUTER_TIMEOUT_MS="25000"
-OPENROUTER_MAX_RETRIES="2"
+# Interpretação de mensagens com IA (Groq)
+GROQ_INTERPRETATION_MODEL="openai/gpt-oss-20b"
+GROQ_INTERPRETATION_TIMEOUT_MS="25000"
+GROQ_INTERPRETATION_MAX_RETRIES="2"
 
 # Transcrição de áudio (Groq Speech-to-Text)
 TRANSCRIPTION_PROVIDER="groq"
@@ -181,11 +179,10 @@ ALLOW_ADMIN_SELF_APPROVAL="false"
 
 ### Como obter as chaves
 
-- **OpenRouter**: cadastre-se em https://openrouter.ai, crie uma chave de API e adicione créditos. O modelo padrão é `google/gemini-2.5-flash`, mas você pode trocar por outro apenas alterando `OPENROUTER_MODEL`.
-- **Groq Speech-to-Text**: crie uma chave em https://console.groq.com/keys e salve-a como `GROQ_API_KEY` no `.env` do backend. A URL é `https://api.groq.com/openai/v1/audio/transcriptions`; o modelo inicial é `whisper-large-v3-turbo`. Não compartilhe nem use a chave em variáveis `VITE_`.
+- **Groq (interpretação e transcrição)**: crie uma chave em https://console.groq.com/keys e salve-a como `GROQ_API_KEY` no `.env` do backend. A interpretação usa `https://api.groq.com/openai/v1/chat/completions` com o modelo `openai/gpt-oss-20b` (configurável em `GROQ_INTERPRETATION_MODEL`); a transcrição usa o endpoint de áudio com `whisper-large-v3-turbo`. Não compartilhe nem use a chave em variáveis `VITE_`.
 - **Transcrição alternativa**: para Gemini, defina `TRANSCRIPTION_PROVIDER=gemini` e `GEMINI_API_KEY`. Endpoints OpenAI-compatible legados usam `TRANSCRIPTION_PROVIDER=openai`, `TRANSCRIPTION_API_URL` e `TRANSCRIPTION_API_KEY`.
 
-O backend solicita ao OpenRouter uma resposta `json_schema` estrita. Ao trocar `OPENROUTER_MODEL`, confirme que o modelo/endpoint anuncia suporte a `structured_outputs`; respostas continuam validadas no servidor. Dados ausentes ou ambíguos ficam marcados para esclarecimento e não alteram estoque; o backend envia somente a pergunta de esclarecimento necessária mesmo quando confirmações rotineiras estão desabilitadas. A aprovação administrativa permanece obrigatória para qualquer movimentação. Timeout e novas tentativas usam `OPENROUTER_TIMEOUT_MS` e `OPENROUTER_MAX_RETRIES`.
+O backend solicita ao Groq uma resposta `json_schema` estrita e, se o modelo não suportar, degrada automaticamente para `json_object` e depois para texto puro (o prompt exige JSON e o servidor valida a resposta). Ao trocar `GROQ_INTERPRETATION_MODEL`, confirme que o modelo suporta saída estruturada. Dados ausentes ou ambíguos ficam marcados para esclarecimento e não alteram estoque; o backend envia somente a pergunta de esclarecimento necessária mesmo quando confirmações rotineiras estão desabilitadas. A aprovação administrativa permanece obrigatória para qualquer movimentação. Timeout e novas tentativas usam `GROQ_INTERPRETATION_TIMEOUT_MS` e `GROQ_INTERPRETATION_MAX_RETRIES`, respeitando `Retry-After` em HTTP 429.
 
 ---
 
@@ -239,7 +236,7 @@ npm test
 npx vitest run server/__tests__
 ```
 
-Cobertura: texto válido, áudio com falha de transcrição, áudio sem fala, produto inexistente, produtos similares, quantidade inválida, vendedor não cadastrado, admin sem permissão, mensagem duplicada, webhook repetido, OpenRouter indisponível, transcrição indisponível, estoque insuficiente, aprovação simultânea, falha atômica, rejeição, acesso anônimo, tentativa de escrita direta pelo frontend.
+Cobertura: texto válido, áudio com falha de transcrição, áudio sem fala, produto inexistente, produtos similares, quantidade inválida, vendedor não cadastrado, admin sem permissão, mensagem duplicada, webhook repetido, Groq indisponível (429/timeout), transcrição indisponível, estoque insuficiente, aprovação simultânea, falha atômica, rejeição, acesso anônimo, tentativa de escrita direta pelo frontend.
 
 ### Opção B — Teste manual com curl (webhook simulado)
 
@@ -320,7 +317,7 @@ curl -H "Authorization: Bearer <ID_TOKEN>" \
 
 ### Custos da IA
 
-- OpenRouter: paga por token de entrada/saída. Use modelo leve (`google/gemini-2.5-flash`) e defina `OPENROUTER_MAX_RETRIES` baixo para controlar custos.
+- Groq (interpretação): o modelo `openai/gpt-oss-20b` é leve e rápido; mantenha `GROQ_INTERPRETATION_MAX_RETRIES` baixo para controlar consumo e siga os limites da conta no Console da Groq.
 - Groq Speech-to-Text: a página do modelo lista US$ 0,04 por hora e mínimo faturável de 10 segundos; a documentação informa 25 MB no free tier e 100 MB no Developer tier. Este app limita a 10 MiB por padrão e a no máximo 25.000.000 bytes. Os limites exatos da organização devem ser confirmados no Console → Limits; veja a [documentação de speech-to-text](https://console.groq.com/docs/speech-to-text), [rate limits](https://console.groq.com/docs/rate-limits) e [modelo](https://console.groq.com/docs/model/whisper-large-v3-turbo).
 
 ---
@@ -357,4 +354,4 @@ curl -H "Authorization: Bearer <ID_TOKEN>" \
 - Reinicie o backend após alterar qualquer variável de ambiente.
 - Monitore o diagnóstico (`/api/whatsapp/diagnostics`) periodicamente para garantir que o WAHA esteja conectado.
 - Em caso de falha no envio de resposta ao vendedor (`WHATSAPP_REPLY_ENABLED=true`), o fluxo continua normalmente — apenas a notificação ao vendedor não é entregue.
-- Para alterar o modelo de IA, basta mudar `OPENROUTER_MODEL` no `.env` e reiniciar o backend.
+- Para alterar o modelo de IA, basta mudar `GROQ_INTERPRETATION_MODEL` no `.env` e reiniciar o backend.

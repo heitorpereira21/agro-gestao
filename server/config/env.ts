@@ -20,18 +20,15 @@ const serverEnvSchema = z.object({
   WAHA_RECONNECT_ATTEMPTS: z.coerce.number().int().min(0).max(10).default(3),
   WAHA_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
 
-  OPENROUTER_API_KEY: z.string().default(''),
-  OPENROUTER_BASE_URL: z.string().trim().default('https://openrouter.ai/api/v1'),
-  OPENROUTER_MODEL: z.string().trim().default('google/gemini-2.5-flash'),
-  OPENROUTER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(25000),
-  OPENROUTER_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
-
   TRANSCRIPTION_PROVIDER: z.enum(['auto', 'openai', 'gemini', 'groq']).default('groq'),
   TRANSCRIPTION_API_URL: z.string().trim().default(''),
   TRANSCRIPTION_API_KEY: z.string().default(''),
   TRANSCRIPTION_MODEL: z.string().trim().default(''),
   TRANSCRIPTION_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(25000),
   GROQ_API_KEY: z.string().default(''),
+  GROQ_INTERPRETATION_MODEL: z.string().trim().default('openai/gpt-oss-20b'),
+  GROQ_INTERPRETATION_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(25000),
+  GROQ_INTERPRETATION_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
   GEMINI_API_KEY: z.string().default(''),
   GEMINI_TRANSCRIPTION_MODEL: z.string().trim().default('gemini-2.5-flash'),
 
@@ -83,11 +80,9 @@ export interface ServerEnv {
   wahaReconnectAttempts: number;
   wahaRequestTimeoutMs: number;
 
-  openRouterApiKey: string;
-  openRouterBaseUrl: string;
-  openRouterModel: string;
-  openRouterTimeoutMs: number;
-  openRouterMaxRetries: number;
+  groqInterpretationModel: string;
+  groqInterpretationTimeoutMs: number;
+  groqInterpretationMaxRetries: number;
 
   transcriptionProvider: 'auto' | 'openai' | 'gemini' | 'groq';
   transcriptionApiUrl: string;
@@ -146,18 +141,16 @@ export function loadServerEnv(source: Record<string, string | undefined> = proce
     wahaReconnectAttempts: parsed.WAHA_RECONNECT_ATTEMPTS,
     wahaRequestTimeoutMs: parsed.WAHA_REQUEST_TIMEOUT_MS,
 
-    openRouterApiKey: parsed.OPENROUTER_API_KEY,
-    openRouterBaseUrl: parsed.OPENROUTER_BASE_URL.replace(/\/+$/, ''),
-    openRouterModel: parsed.OPENROUTER_MODEL,
-    openRouterTimeoutMs: parsed.OPENROUTER_TIMEOUT_MS,
-    openRouterMaxRetries: parsed.OPENROUTER_MAX_RETRIES,
+    groqApiKey: parsed.GROQ_API_KEY,
+    groqInterpretationModel: parsed.GROQ_INTERPRETATION_MODEL,
+    groqInterpretationTimeoutMs: parsed.GROQ_INTERPRETATION_TIMEOUT_MS,
+    groqInterpretationMaxRetries: parsed.GROQ_INTERPRETATION_MAX_RETRIES,
 
     transcriptionProvider: parsed.TRANSCRIPTION_PROVIDER,
     transcriptionApiUrl: parsed.TRANSCRIPTION_API_URL,
     transcriptionApiKey: parsed.TRANSCRIPTION_API_KEY,
     transcriptionModel: parsed.TRANSCRIPTION_MODEL,
     transcriptionTimeoutMs: parsed.TRANSCRIPTION_TIMEOUT_MS,
-    groqApiKey: parsed.GROQ_API_KEY,
     geminiApiKey: parsed.GEMINI_API_KEY,
     geminiTranscriptionModel: parsed.GEMINI_TRANSCRIPTION_MODEL,
 

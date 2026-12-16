@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { OpenRouterExtractionProvider } from './adapters/ai/OpenRouterExtractionProvider';
+import { GroqExtractionProvider } from './adapters/ai/GroqExtractionProvider';
 import { createConfiguredTranscriptionProvider } from './adapters/ai/TranscriptionProvider';
 import { HmacWebhookAdapter } from './adapters/whatsapp/HmacWebhookAdapter';
 import { WahaAdapter } from './adapters/whatsapp/WahaAdapter';
@@ -69,12 +69,13 @@ export function bootstrapWhatsAppServer() {
     geminiModel: env.geminiTranscriptionModel,
     timeoutMs: env.transcriptionTimeoutMs,
   });
-  const extractionProvider = new OpenRouterExtractionProvider({
-    apiKey: env.openRouterApiKey,
-    baseUrl: env.openRouterBaseUrl,
-    model: env.openRouterModel,
-    timeoutMs: env.openRouterTimeoutMs,
-    maxRetries: env.openRouterMaxRetries,
+  // Interpretação de mensagens: Groq (mesma chave já usada na transcrição,
+  // mas etapa independente). A transcrição continua intocada.
+  const extractionProvider = new GroqExtractionProvider({
+    apiKey: env.groqApiKey,
+    model: env.groqInterpretationModel,
+    timeoutMs: env.groqInterpretationTimeoutMs,
+    maxRetries: env.groqInterpretationMaxRetries,
   });
 
   const sendReply = async (

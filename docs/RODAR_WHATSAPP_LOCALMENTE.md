@@ -48,16 +48,16 @@ Este guia explica como rodar o **Agro Real Gestão** localmente para desenvolver
    | `TRANSCRIPTION_MODEL` | Opcional | Modelo inicial: `whisper-large-v3-turbo`; Groq oferece também `whisper-large-v3`. |
    | `TRANSCRIPTION_API_URL` / `TRANSCRIPTION_API_KEY` | Alternativa | Usadas apenas com `TRANSCRIPTION_PROVIDER=openai`; configure a URL completa `/audio/transcriptions` e a chave desse provedor. |
    | `GEMINI_API_KEY` / `GEMINI_TRANSCRIPTION_MODEL` | Alternativa | Usa Gemini quando `TRANSCRIPTION_PROVIDER=gemini`. |
-   | `OPENROUTER_API_KEY` | Só c/ extração real | Chave da API do OpenRouter para interpretar intenção (produto, quantidade, unidade, operação, cliente). |
-   | `OPENROUTER_BASE_URL` / `OPENROUTER_MODEL` | Opcional | Padrões: `https://openrouter.ai/api/v1` e `google/gemini-2.5-flash`. Modelo configurável por variável de ambiente. |
-   | `OPENROUTER_TIMEOUT_MS` / `OPENROUTER_MAX_RETRIES` | Opcional | Timeout por tentativa (padrão 25000 ms) e tentativas após falhas transitórias (padrão 2). |
+   | `GROQ_API_KEY` | Só c/ extração real | Chave da API do Groq para interpretar intenção (produto, quantidade, unidade, operação, cliente). |
+   | `GROQ_INTERPRETATION_MODEL` | Opcional | Modelo de interpretação (padrão `openai/gpt-oss-20b`). |
+   | `GROQ_INTERPRETATION_TIMEOUT_MS` / `GROQ_INTERPRETATION_MAX_RETRIES` | Opcional | Timeout por tentativa (padrão 25000 ms) e tentativas após falhas transitórias (padrão 2). |
    | `MAX_AUDIO_BYTES` / `MAX_AUDIO_DURATION_SECONDS` | Opcional | Limites de tamanho (padrão 10 MB) e duração (padrão 300 s) de áudio. |
    | `MAX_TEXT_LENGTH` / `PROCESSING_TIMEOUT_MS` | Opcional | Limite de texto (padrão 2000 chars) e tempo de processamento (padrão 120 s). |
    | `STOCK_REQUESTS_STORE_PATH` | Opcional | Caminho do repositório JSON local de propostas (padrão: `server/data/stock-requests.json`). |
    | `ADMIN_ALLOWED_EMAILS` | Recomendado | Lista separada por vírgula de e-mails autorizados como administrador no bootstrap (padrão: `hpff999@gmail.com`). |
    | `ALLOW_ADMIN_SELF_APPROVAL` | Opcional | Permite que um administrador aprove sua própria solicitação WhatsApp (padrão: `false`). |
 
-> **Segurança:** nunca adicione prefixo `VITE_` nas chaves de WhatsApp, transcrição ou OpenRouter, e nunca faça commit do arquivo `.env`.
+> **Segurança:** nunca adicione prefixo `VITE_` nas chaves de WhatsApp, transcrição ou Groq, e nunca faça commit do arquivo `.env`.
 
 **Limites Groq verificados:** o endpoint aceita `flac`, `mp3`, `mp4`, `mpeg`, `mpga`, `m4a`, `ogg`, `wav` e `webm`, com `language=pt` em ISO-639-1. A documentação informa limite de arquivo de 25 MB (25.000.000 bytes) no free tier e 100 MB no Developer tier; este projeto limita o download a 10 MiB por padrão e no máximo 25.000.000 bytes. O modelo turbo está listado a US$ 0,04 por hora, com mínimo faturável de 10 segundos. Os limites de requisições/segundos de áudio dependem da organização e do plano: confira **Groq Console → Limits** antes de produção; a tabela pública de referência do Developer tier lista 10 RPM, 100 RPD, 1.800 segundos de áudio/hora e 7.200/dia.
 
@@ -164,7 +164,7 @@ curl -H "Authorization: Bearer <ID_TOKEN_DO_ADMIN>" \
 - **`server/adapters/whatsapp/HmacWebhookAdapter.ts`**: implementação padrão (aceita contrato genérico e `messages.upsert` estilo Evolution). **Ponto principal para implementar suporte a mensagens de texto** (atualmente retorna `IGNORED` quando não há `audioMessage`) ou criar um novo adaptador para Evolution API / WhatsApp Cloud API.
 - **`server/adapters/whatsapp/mediaDownloadGuard.ts`**: trava SSRF, validação de MIME de áudio e limite de tamanho (`MAX_AUDIO_BYTES`).
 - **`server/adapters/ai/TranscriptionProvider.ts`**: cliente HTTP `multipart/form-data` para transcrição de áudio.
-- **`server/adapters/ai/OpenRouterExtractionProvider.ts`**: chamada ao OpenRouter com prompt/JSON estruturado.
+- **`server/adapters/ai/GroqExtractionProvider.ts`**: chamada ao Groq com prompt/JSON estruturado.
 - **`server/services/whatsappAudioIntakeService.ts`**: fluxo de entrada do webhook (autenticidade → parsing → deduplicação por `messageId` → autorização do remetente por telefone → transcrição → extração → validação).
 - **`server/services/stockRequestValidator.ts`**: casamento de produto no catálogo local, detecção de ambiguidade e proteção contra alucinação da IA.
 - **`server/services/stockRequestReviewService.ts`**: regras de aprovação/rejeição no backend (bloqueio de dupla aprovação, validação de saldo e criação da movimentação).

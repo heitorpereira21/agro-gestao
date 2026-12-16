@@ -618,7 +618,7 @@ function generateReport(): void {
         'Adicionar tratamento para mensagens de texto e conectar ao provedor oficial/WhatsApp.',
       ],
       [
-        'Transcrição e IA\n(OpenRouter / Áudio)',
+        'Transcrição e IA\n(Groq / Áudio)',
         'Conectores e validador anti-alucinação prontos para extrair campos e marcar ambiguidades.',
         'Configurar as chaves reais de API e testar precisão com áudios e textos reais da operação.',
       ],

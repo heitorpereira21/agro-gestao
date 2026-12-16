@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OperationalClassification, UserRole } from '../../src/domain/types';
-import { OpenRouterExtractionProvider } from '../adapters/ai/OpenRouterExtractionProvider';
+import { GroqExtractionProvider } from '../adapters/ai/GroqExtractionProvider';
 import { OpenAiCompatibleTranscriptionProvider } from '../adapters/ai/TranscriptionProvider';
 import { HmacWebhookAdapter } from '../adapters/whatsapp/HmacWebhookAdapter';
 import { WahaAdapter } from '../adapters/whatsapp/WahaAdapter';
@@ -121,7 +121,7 @@ async function startIntakeServer(options: {
     fetchImpl: transcriptionFetch,
   });
 
-  const extractionProvider = new OpenRouterExtractionProvider({
+  const extractionProvider = new GroqExtractionProvider({
     apiKey: 'or_key',
     baseUrl: 'https://openrouter.ai/api/v1',
     model: 'google/gemini-2.5-flash',
@@ -401,12 +401,12 @@ describe('WhatsApp Intake — texto, falhas de IA/transcrição, desconhecidos e
     expect(audits.some((a) => a.eventType === 'TRANSCRIPTION_FAILED')).toBe(true);
   });
 
-  it('falha da OpenRouter (IA indisponível) gera proposta FAILED', async () => {
-    const failOpenRouter = vi.fn(async () => {
-      throw new Error('OpenRouter indisponível');
+  it('falha do Groq (IA indisponível) gera proposta FAILED', async () => {
+    const failGroq = vi.fn(async () => {
+      throw new Error('Groq indisponível');
     }) as unknown as typeof fetch;
     // Transcrição ok, extração falha
-    const ctx = await startIntakeServer({ transcriptionFetch: vi.fn(async () => new Response(JSON.stringify({ text: 'Saída de 5 sacos de milho' }), { status: 200 })), openRouterFetch: failOpenRouter });
+    const ctx = await startIntakeServer({ transcriptionFetch: vi.fn(async () => new Response(JSON.stringify({ text: 'Saída de 5 sacos de milho' }), { status: 200 })), openRouterFetch: failGroq });
     servers.push(ctx.server);
 
     const res = await postWebhook(ctx.baseUrl, {

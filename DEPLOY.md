@@ -62,8 +62,8 @@ Arquivo `.env` na raiz do projeto no servidor (nunca versionado):
 | `WAHA_WEBHOOK_SECRET` | sim | Segredo HMAC/cabeçalho do webhook |
 | `WAHA_WEBHOOK_CUSTOM_HEADER_NAME` | recomendado (`X-Waha-Secret`) | Cabeçalho secreto do webhook |
 | `WAHA_WEBHOOK_PUBLIC_URL` | opcional | URL exibida no diagnóstico |
-| `OPENROUTER_API_KEY` | sim | IA de interpretação |
-| `OPENROUTER_MODEL` | opcional | Modelo da IA |
+| `GROQ_API_KEY` | sim | IA de interpretação (e transcrição) |
+| `GROQ_INTERPRETATION_MODEL` | opcional | Modelo da IA (padrão `openai/gpt-oss-20b`) |
 | `TRANSCRIPTION_PROVIDER` / `GROQ_API_KEY` | sim | Transcrição de áudio |
 | `ADMIN_ALLOWED_EMAILS` | sim | Administradores de bootstrap |
 | `ALLOW_ADMIN_SELF_APPROVAL` | não (`false`) | Autoaprovação |

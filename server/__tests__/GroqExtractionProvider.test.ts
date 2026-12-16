@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { OpenRouterExtractionProvider } from '../adapters/ai/OpenRouterExtractionProvider';
+import { GroqExtractionProvider } from '../adapters/ai/GroqExtractionProvider';
 import { validateExtractedStockRequest } from '../services/stockRequestValidator';
 import { OperationalClassification } from '../../src/domain/types';
 import { CatalogProductRef } from '../types/whatsappAudio';
@@ -44,9 +44,9 @@ function createProvider(content: unknown, status = 200) {
       { status, headers: { 'content-type': 'application/json' } }
     )
   );
-  const provider = new OpenRouterExtractionProvider({
-    apiKey: 'test-openrouter-key',
-    model: 'nvidia/nemotron-3.5-super-vl:free',
+  const provider = new GroqExtractionProvider({
+    apiKey: 'groq-test-key',
+    model: 'openai/gpt-oss-20b',
     fetchImpl: fetchMock as typeof fetch,
   });
   return { provider, fetchMock };
@@ -57,7 +57,7 @@ async function extract(content: unknown) {
   return provider.extract({ transcription: 'Saída de cinco sacos de milho.', catalogSummary: CATALOG });
 }
 
-describe('OpenRouterExtractionProvider', () => {
+describe('GroqExtractionProvider', () => {
   it('valida JSON e solicita structured output estrito com o enum completo', async () => {
     const { provider, fetchMock } = createProvider(JSON.stringify(BASE_PAYLOAD));
     const result = await provider.extract({
@@ -69,7 +69,6 @@ describe('OpenRouterExtractionProvider', () => {
     const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     expect(request.response_format.type).toBe('json_schema');
     expect(request.response_format.json_schema.strict).toBe(true);
-    expect(request.provider.require_parameters).toBe(true);
     expect(request.response_format.json_schema.schema.properties.operation.enum).toContain('VENDA');
     expect(request.response_format.json_schema.schema.properties.operation.enum).toContain(
       'DEVOLUCAO'
@@ -218,9 +217,9 @@ describe('OpenRouterExtractionProvider', () => {
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     });
-    const provider = new OpenRouterExtractionProvider({
-      apiKey: 'test-openrouter-key',
-      model: 'nvidia/nemotron-3.5-super-vl:free',
+    const provider = new GroqExtractionProvider({
+      apiKey: 'groq-test-key',
+      model: 'openai/gpt-oss-20b',
       maxRetries: 0,
       fetchImpl: fetchMock as typeof fetch,
     });
@@ -237,14 +236,14 @@ describe('OpenRouterExtractionProvider', () => {
     const secondRequest = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
     const thirdRequest = JSON.parse(String(fetchMock.mock.calls[2][1]?.body));
     expect(firstRequest.response_format.type).toBe('json_schema');
-    expect(firstRequest.provider).toEqual({ require_parameters: true });
+    expect(firstRequest.provider).toBeUndefined();
     expect(secondRequest.response_format.type).toBe('json_object');
     expect(secondRequest.provider).toBeUndefined();
     expect(thirdRequest.response_format).toBeUndefined();
     expect(thirdRequest.provider).toBeUndefined();
   });
 
-  it('não repete a chamada quando o OpenRouter responde erro de autenticação', async () => {
+  it('não repete a chamada quando o Groq responde erro de autenticação', async () => {
     const fetchMock = vi.fn(
       async (..._args: Parameters<typeof fetch>) =>
         new Response(JSON.stringify({ error: { message: 'invalid api key' } }), {
@@ -252,8 +251,8 @@ describe('OpenRouterExtractionProvider', () => {
           headers: { 'content-type': 'application/json' },
         })
     );
-    const provider = new OpenRouterExtractionProvider({
-      apiKey: 'test-openrouter-key',
+    const provider = new GroqExtractionProvider({
+      apiKey: 'groq-test-key',
       maxRetries: 0,
       fetchImpl: fetchMock as typeof fetch,
     });
@@ -274,8 +273,8 @@ describe('OpenRouterExtractionProvider', () => {
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     });
-    const provider = new OpenRouterExtractionProvider({
-      apiKey: 'test-openrouter-key',
+    const provider = new GroqExtractionProvider({
+      apiKey: 'groq-test-key',
       maxRetries: 1,
       timeoutMs: 1000,
       fetchImpl: fetchMock as typeof fetch,
@@ -300,8 +299,8 @@ describe('OpenRouterExtractionProvider', () => {
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     });
-    const provider = new OpenRouterExtractionProvider({
-      apiKey: 'test-openrouter-key',
+    const provider = new GroqExtractionProvider({
+      apiKey: 'groq-test-key',
       maxRetries: 1,
       timeoutMs: 1234,
       fetchImpl: fetchMock as typeof fetch,
@@ -317,8 +316,8 @@ describe('OpenRouterExtractionProvider', () => {
     const alwaysTimeout = vi.fn(async (..._args: Parameters<typeof fetch>) => {
       throw new DOMException('request timed out', 'TimeoutError');
     });
-    const timeoutProvider = new OpenRouterExtractionProvider({
-      apiKey: 'test-openrouter-key',
+    const timeoutProvider = new GroqExtractionProvider({
+      apiKey: 'groq-test-key',
       maxRetries: 0,
       timeoutMs: 1234,
       fetchImpl: alwaysTimeout as typeof fetch,
@@ -326,5 +325,69 @@ describe('OpenRouterExtractionProvider', () => {
     await expect(
       timeoutProvider.extract({ transcription: 'texto privado', catalogSummary: CATALOG })
     ).rejects.toThrow('tempo limite (1234 ms)');
+  });
+
+  it('falha com 503 quando GROQ_API_KEY não está configurada, sem chamar a API', async () => {
+    const fetchMock = vi.fn();
+    const provider = new GroqExtractionProvider({
+      apiKey: '',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(
+      provider.extract({ transcription: 'texto', catalogSummary: CATALOG })
+    ).rejects.toThrow('GROQ_API_KEY');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('respeita Retry-After em HTTP 429 com tentativas limitadas', async () => {
+    const sleeps: number[] = [];
+    const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) => {
+      if (fetchMock.mock.calls.length === 1) {
+        return new Response('', {
+          status: 429,
+          headers: { 'retry-after': '2' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(BASE_PAYLOAD) } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const provider = new GroqExtractionProvider({
+      apiKey: 'groq-test-key',
+      maxRetries: 1,
+      fetchImpl: fetchMock as typeof fetch,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    const result = await provider.extract({
+      transcription: 'Saída de cinco sacos de milho.',
+      catalogSummary: CATALOG,
+    });
+
+    expect(result.payload.quantity).toBe(5);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sleeps).toEqual([2000]); // Retry-After: 2 segundos
+  });
+
+  it('não repete indefinidamente em 429 persistente', async () => {
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>) =>
+        new Response('', { status: 429, headers: { 'retry-after': '1' } })
+    );
+    const provider = new GroqExtractionProvider({
+      apiKey: 'groq-test-key',
+      maxRetries: 2,
+      fetchImpl: fetchMock as typeof fetch,
+      sleepImpl: async () => undefined,
+    });
+
+    await expect(
+      provider.extract({ transcription: 'texto', catalogSummary: CATALOG })
+    ).rejects.toThrow('HTTP 429');
+    expect(fetchMock).toHaveBeenCalledTimes(3); // 1 + 2 tentativas
   });
 });

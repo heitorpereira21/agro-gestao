@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { UserRole } from '../../src/domain/types';
-import { StockExtractionProvider } from '../adapters/ai/OpenRouterExtractionProvider';
+import { StockExtractionProvider } from '../adapters/ai/GroqExtractionProvider';
 import { AudioTranscriptionProvider } from '../adapters/ai/TranscriptionProvider';
 import { AudioValidationError } from '../adapters/whatsapp/mediaDownloadGuard';
 import { WhatsAppAdapter } from '../adapters/whatsapp/WhatsAppAdapter';

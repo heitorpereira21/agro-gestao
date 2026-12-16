@@ -127,7 +127,7 @@ export interface StockExtractionProvider {
 
 export class ExtractionUpstreamError extends Error {
   public readonly statusCode: number;
-  /** Status HTTP original do OpenRouter (quando houve resposta), para decisões de fallback. */
+  /** Status HTTP original do provedor (quando houve resposta), para decisões de fallback. */
   public readonly upstreamStatus?: number;
   constructor(message: string, statusCode = 502, upstreamStatus?: number) {
     super(message);
@@ -137,13 +137,37 @@ export class ExtractionUpstreamError extends Error {
   }
 }
 
-export interface OpenRouterExtractionOptions {
+export interface GroqExtractionOptions {
   apiKey: string;
   baseUrl?: string;
   model?: string;
   timeoutMs?: number;
   maxRetries?: number;
   fetchImpl?: typeof fetch;
+  /** Injetável em testes; padrão usa setTimeout real. */
+  sleepImpl?: (ms: number) => Promise<void>;
+}
+
+export const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
+export const DEFAULT_GROQ_INTERPRETATION_MODEL = 'openai/gpt-oss-20b';
+
+/** Backoff máximo entre tentativas (ms) para não segurar o webhook indefinidamente. */
+const MAX_BACKOFF_MS = 8000;
+/** Teto para o cabeçalho Retry-After (ms). */
+const MAX_RETRY_AFTER_MS = 15000;
+
+function parseRetryAfterMs(response: Response): number | null {
+  const raw = response.headers.get('retry-after');
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Math.min(Number(trimmed) * 1000, MAX_RETRY_AFTER_MS);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, Math.min(dateMs - Date.now(), MAX_RETRY_AFTER_MS));
+  }
+  return null;
 }
 
 function extractJsonObject(raw: string): string | null {
@@ -366,21 +390,25 @@ function describeSchemaIssues(error: z.ZodError): string {
   return Array.from(new Set(summaries)).slice(0, 6).join(', ');
 }
 
-export class OpenRouterExtractionProvider implements StockExtractionProvider {
+export class GroqExtractionProvider implements StockExtractionProvider {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly model: string;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly sleepImpl: (ms: number) => Promise<void>;
 
-  constructor(options: OpenRouterExtractionOptions) {
+  constructor(options: GroqExtractionOptions) {
     this.apiKey = options.apiKey.trim();
-    this.baseUrl = (options.baseUrl ?? 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
-    this.model = options.model ?? 'google/gemini-2.5-flash';
+    this.baseUrl = (options.baseUrl ?? 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
+    this.model = options.model ?? DEFAULT_GROQ_INTERPRETATION_MODEL;
     this.timeoutMs = options.timeoutMs ?? 25000;
     this.maxRetries = options.maxRetries ?? 2;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sleepImpl =
+      options.sleepImpl ??
+      ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
   private async requestWithRetries(
@@ -402,16 +430,13 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
               : '';
           if (errorName === 'TimeoutError' || errorName === 'AbortError') {
             throw new ExtractionUpstreamError(
-              `Consulta ao OpenRouter excedeu o tempo limite (${this.timeoutMs} ms).`,
+              `Consulta ao Groq excedeu o tempo limite (${this.timeoutMs} ms).`,
               504
             );
           }
-          throw new ExtractionUpstreamError(
-            'Falha de comunicação com OpenRouter.',
-            502
-          );
+          throw new ExtractionUpstreamError('Falha de comunicação com Groq.', 502);
         }
-        await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+        await this.sleepImpl(Math.min(250 * 2 ** attempt, MAX_BACKOFF_MS));
         continue;
       }
 
@@ -419,18 +444,20 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
         response.status
       );
       if (!retryableStatus || attempt >= this.maxRetries) return response;
-      await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+
+      // Respeita Retry-After (429/503) quando o provedor informa; senão, backoff exponencial.
+      const retryAfterMs = parseRetryAfterMs(response);
+      await this.sleepImpl(
+        retryAfterMs ?? Math.min(250 * 2 ** attempt, MAX_BACKOFF_MS)
+      );
     }
 
-    throw new ExtractionUpstreamError('Falha de comunicação com OpenRouter.', 502);
+    throw new ExtractionUpstreamError('Falha de comunicação com Groq.', 502);
   }
 
   public async extract(input: StockExtractionInput): Promise<StockExtractionResult> {
     if (!this.apiKey) {
-      throw new ExtractionUpstreamError(
-        'OPENROUTER_API_KEY não configurada no servidor.',
-        503
-      );
+      throw new ExtractionUpstreamError('GROQ_API_KEY não configurada no servidor.', 503);
     }
 
     const catalogLines = input.catalogSummary
@@ -514,7 +541,6 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
     };
 
     if (params.mode === 'structured') {
-      requestBody.provider = { require_parameters: true };
       requestBody.response_format = {
         type: 'json_schema',
         json_schema: {
@@ -540,7 +566,7 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
     if (!response.ok) {
       // Nunca propaga o corpo do provedor (pode conter dados sensíveis).
       throw new ExtractionUpstreamError(
-        `Falha ao consultar OpenRouter (HTTP ${response.status}).`,
+        `Falha ao consultar Groq (HTTP ${response.status}).`,
         response.status === 429 ? 429 : 502,
         response.status
       );
@@ -553,7 +579,7 @@ export class OpenRouterExtractionProvider implements StockExtractionProvider {
       body = (await response.json()) as typeof body;
     } catch {
       throw new ExtractionUpstreamError(
-        `OpenRouter retornou uma resposta inválida (HTTP ${response.status}, tipo ${response.headers.get('content-type') ?? 'desconhecido'}).`,
+        `Groq retornou uma resposta inválida (HTTP ${response.status}, tipo ${response.headers.get('content-type') ?? 'desconhecido'}).`,
         502,
         response.status
       );

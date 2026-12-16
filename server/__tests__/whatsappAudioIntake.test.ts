@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OperationalClassification, UserRole } from '../../src/domain/types';
-import { OpenRouterExtractionProvider } from '../adapters/ai/OpenRouterExtractionProvider';
+import { GroqExtractionProvider } from '../adapters/ai/GroqExtractionProvider';
 import { OpenAiCompatibleTranscriptionProvider } from '../adapters/ai/TranscriptionProvider';
 import { HmacWebhookAdapter } from '../adapters/whatsapp/HmacWebhookAdapter';
 import {
@@ -179,7 +179,7 @@ async function startTestServer(options?: {
     fetchImpl: transcriptionFetch,
   });
 
-  const extractionProvider = new OpenRouterExtractionProvider({
+  const extractionProvider = new GroqExtractionProvider({
     apiKey: 'or_secret_key_do_not_log',
     baseUrl: 'https://openrouter.ai/api/v1',
     model: 'google/gemini-2.5-flash',
