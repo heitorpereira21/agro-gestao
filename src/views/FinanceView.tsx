@@ -55,7 +55,6 @@ import {
 } from '../lib/utils';
 import { generateManagerialReportPdf } from '../services/exportService';
 import {
-  commitLegacyFinanceAndCompanyBaseline,
   saveBankAccountRecord,
   saveFinancialEntryRecord,
   updateFinancialEntryStatus,
@@ -89,10 +88,6 @@ export const FinanceView: React.FC = () => {
   const [activeTab, setActiveTab] = useState<FinanceTab>('resumo');
   const [legacyBundle, setLegacyBundle] = useState<LegacyBundleData | null>(null);
   const [bundleLoading, setBundleLoading] = useState(false);
-
-  // Baseline import confirmation
-  const [confirmBaselineOpen, setConfirmBaselineOpen] = useState(false);
-  const [importingBaseline, setImportingBaseline] = useState(false);
 
   // Financial entries filter & modal
   const [searchTerm, setSearchTerm] = useState('');
@@ -370,26 +365,6 @@ export const FinanceView: React.FC = () => {
     }
   };
 
-  const handleImportBaseline = async () => {
-    if (!legacyBundle) return;
-    setImportingBaseline(true);
-    try {
-      const result = await commitLegacyFinanceAndCompanyBaseline({
-        session,
-        bundle: legacyBundle,
-        staffDirectory,
-      });
-      toast.success(
-        `Baseline financeiro sincronizado (${result.accountsCreated} contas, ${result.entriesCreated} lançamentos, ${result.suppliersCreated} fornecedores).`
-      );
-      setConfirmBaselineOpen(false);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erro ao importar baseline financeiro.');
-    } finally {
-      setImportingBaseline(false);
-    }
-  };
-
   const handleCopyBoletoSummary = async () => {
     const text = [
       `Agro Real — Cálculo de Atualização de Boleto`,
@@ -438,17 +413,6 @@ export const FinanceView: React.FC = () => {
 
         {canMutateFinance && (
           <div className="flex flex-wrap items-center gap-2">
-            {legacyBundle && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setConfirmBaselineOpen(true)}
-              >
-                <Landmark className="w-4 h-4 text-[#103E70]" />
-                Importar Baseline Financeiro (CONTAS 2025)
-              </Button>
-            )}
             <Button type="button" size="sm" onClick={openNewEntryModal}>
               <Plus className="w-4 h-4" />
               Novo Lançamento
@@ -499,8 +463,9 @@ export const FinanceView: React.FC = () => {
                   Exibindo valores de referência de CONTAS 2025 (prévia em leitura)
                 </p>
                 <p>
-                  Os saldos e projeções abaixo ainda não foram gravados no Firestore. Use o botão
-                  &ldquo;Importar Baseline Financeiro&rdquo; quando desejar sincronizar a carteira real.
+                  Os saldos e projeções abaixo são valores de referência de CONTAS 2025 e ainda não
+                  foram gravados no Firestore. Cadastre os lançamentos e contas reais para operar
+                  com dados próprios.
                 </p>
               </div>
             </div>
@@ -1377,17 +1342,6 @@ export const FinanceView: React.FC = () => {
         </form>
       </Modal>
 
-      {/* Confirmação explícita de importação do baseline financeiro */}
-      <ConfirmDialog
-        open={confirmBaselineOpen}
-        onClose={() => setConfirmBaselineOpen(false)}
-        onConfirm={handleImportBaseline}
-        loading={importingBaseline}
-        destructive={false}
-        title="Confirmar Importação do Baseline Financeiro e Cadastral"
-        description="Esta ação grava no Firestore (de forma idempotente, sem duplicar registros existentes) os dados cadastrais oficiais da ficha Agro Real (CNPJ/IE/metas), os 19 fornecedores identificados, as duas contas bancárias e os saldos consolidados de CONTAS 2025."
-        confirmLabel="Confirmar Gravação"
-      />
     </div>
   );
 };

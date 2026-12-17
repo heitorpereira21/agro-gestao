@@ -175,103 +175,523 @@ export function downloadImportTemplate(kind: 'PRODUTOS' | 'CLIENTES' | 'ESTOQUE_
   ]);
 }
 
-export function exportProductsWorkbook(products: Product[], format: 'xlsx' | 'csv' = 'xlsx'): void {
-  const rows = products.map((p) => ({
-    Codigo_Interno: p.internalCode,
-    SKU: p.sku,
-    Nome_Comercial: p.name,
-    Categoria: p.category,
-    Marca: p.brand,
-    Unidade: p.unit,
-    Classificacao_Operacional: CLASSIFICATION_LABELS[p.operationalClassification],
-    Preco_Venda_BRL: formatCurrency(p.salePriceCents),
-    Estoque_Inicializado: p.stockInitialized ? 'Sim' : 'Não',
-    Saldo_Fisico_Matriz: p.physicalStock,
-    Reservado: p.reservedStock,
-    Saldo_Disponivel: p.availableStock,
-    Estoque_Minimo: p.minStock,
-    Fornecedor: p.supplierName,
-    Ativo: p.active ? 'Ativo' : 'Inativo',
-  }));
+// ===========================================================================
+// Exportações XLSX formatadas com a identidade Agro Real (ExcelJS).
+// Modelos de importação permanecem planilhas simples e legíveis por máquina
+// (exportRowsToExcel, com SheetJS).
+// ===========================================================================
+
+export interface BrandedColumn {
+  header: string;
+  width?: number;
+  /** Formato numérico do Excel (ex.: 'R$ #,##0.00') aplicado às células de dados. */
+  numberFormat?: string;
+  align?: 'left' | 'right' | 'center';
+}
+
+const INSTITUTIONAL_LINE =
+  'Revendedor Autorizado DELAVAL · Representante Comercial CRV LAGOA · Rodovia BR-040, KM 794, Juiz de Fora — MG · (32) 99955-8451';
+
+const NAVY_ARGB = 'FF103E70';
+const NAVY_DEEP_ARGB = 'FF0A223D';
+const TINT_ARGB = 'FFEFF4FA';
+const BORDER_ARGB = 'FFC8DAEE';
+const MUTED_ARGB = 'FF475569';
+const ZEBRA_ARGB = 'FFF6F8FB';
+
+const HEADER_ROW_INDEX = 6; // 1-based (linhas 1-5 são o bloco institucional)
+
+interface BrandedWorkbookParams {
+  sheetName: string;
+  fileName: string;
+  title: string;
+  subtitle?: string;
+  columns: BrandedColumn[];
+  rows: Array<Array<string | number | null>>;
+  totals?: Array<string | number | null>;
+}
+
+/**
+ * Monta o workbook ExcelJS completo (testável fora do navegador).
+ * Importação dinâmica para não pesar o bundle inicial do frontend.
+ */
+export async function buildBrandedWorkbook(
+  params: Omit<BrandedWorkbookParams, 'fileName'>
+): Promise<import('exceljs').Workbook> {
+  const exceljs = await import('exceljs');
+  const WorkbookCtor =
+    exceljs.Workbook ??
+    (exceljs as unknown as { default?: { Workbook?: typeof exceljs.Workbook } }).default
+      ?.Workbook;
+  if (!WorkbookCtor) {
+    throw new Error('Biblioteca ExcelJS indisponível para exportação.');
+  }
+
+  const workbook = new WorkbookCtor();
+  workbook.creator = 'Agro Real Gestão';
+  workbook.created = new Date();
+
+  const worksheet = workbook.addWorksheet(params.sheetName.slice(0, 31), {
+    views: [{ state: 'frozen', ySplit: HEADER_ROW_INDEX }],
+  });
+
+  const lastColumn = params.columns.length;
+  params.columns.forEach((column, index) => {
+    worksheet.getColumn(index + 1).width =
+      column.width ?? Math.max(12, Math.min(60, column.header.length + 4));
+  });
+
+  const mergeFullWidth = (row: number) => {
+    if (lastColumn > 1) worksheet.mergeCells(row, 1, row, lastColumn);
+  };
+
+  // Linha 1: empresa
+  mergeFullWidth(1);
+  const companyCell = worksheet.getCell(1, 1);
+  companyCell.value = 'AGRO REAL COMÉRCIO E REPRESENTAÇÃO AGROPECUÁRIA';
+  companyCell.font = { bold: true, size: 13, color: { argb: NAVY_ARGB } };
+  companyCell.alignment = { vertical: 'middle' };
+  worksheet.getRow(1).height = 22;
+
+  // Linha 2: linha institucional
+  mergeFullWidth(2);
+  const institutionalCell = worksheet.getCell(2, 1);
+  institutionalCell.value = INSTITUTIONAL_LINE;
+  institutionalCell.font = { size: 9, color: { argb: MUTED_ARGB } };
+
+  // Linha 3: título do relatório
+  mergeFullWidth(3);
+  const titleCell = worksheet.getCell(3, 1);
+  titleCell.value = params.title;
+  titleCell.font = { bold: true, size: 12, color: { argb: NAVY_DEEP_ARGB } };
+  worksheet.getRow(3).height = 18;
+
+  // Linha 4: subtítulo/data
+  mergeFullWidth(4);
+  const subtitleCell = worksheet.getCell(4, 1);
+  subtitleCell.value = params.subtitle ?? `Gerado em ${formatDateTimeBR(new Date())}`;
+  subtitleCell.font = { size: 9, italic: true, color: { argb: MUTED_ARGB } };
+
+  // Linha 6: cabeçalho das colunas
+  const headerRow = worksheet.getRow(HEADER_ROW_INDEX);
+  params.columns.forEach((column, index) => {
+    const cell = headerRow.getCell(index + 1);
+    cell.value = column.header;
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY_ARGB } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: BORDER_ARGB } },
+      bottom: { style: 'thin', color: { argb: BORDER_ARGB } },
+      left: { style: 'thin', color: { argb: BORDER_ARGB } },
+      right: { style: 'thin', color: { argb: BORDER_ARGB } },
+    };
+  });
+  headerRow.height = 22;
+
+  // Linhas de dados
+  params.rows.forEach((row, rowIndex) => {
+    const excelRow = worksheet.getRow(HEADER_ROW_INDEX + 1 + rowIndex);
+    row.forEach((value, columnIndex) => {
+      const cell = excelRow.getCell(columnIndex + 1);
+      const column = params.columns[columnIndex];
+      if (value === null || value === undefined || value === '') {
+        cell.value = null;
+      } else {
+        cell.value = value;
+      }
+      if (column?.numberFormat && typeof value === 'number') {
+        cell.numFmt = column.numberFormat;
+      }
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal:
+          column?.align ?? (typeof value === 'number' ? 'right' : 'left'),
+      };
+      cell.border = { bottom: { style: 'hair', color: { argb: BORDER_ARGB } } };
+      if (rowIndex % 2 === 1) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA_ARGB } };
+      }
+    });
+  });
+
+  // Linha de totais
+  if (params.totals) {
+    const totalsRow = worksheet.getRow(HEADER_ROW_INDEX + 1 + params.rows.length);
+    params.totals.forEach((value, columnIndex) => {
+      if (value === null || value === undefined) return;
+      const cell = totalsRow.getCell(columnIndex + 1);
+      cell.value = value;
+      cell.font = { bold: true, color: { argb: NAVY_DEEP_ARGB } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: TINT_ARGB } };
+      cell.border = { top: { style: 'medium', color: { argb: NAVY_ARGB } } };
+      const column = params.columns[columnIndex];
+      if (column?.numberFormat && typeof value === 'number') {
+        cell.numFmt = column.numberFormat;
+      }
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: typeof value === 'number' ? 'right' : 'left',
+      };
+    });
+  }
+
+  // Filtro automático apenas sobre cabeçalho + dados (sem totais)
+  worksheet.autoFilter = {
+    from: { row: HEADER_ROW_INDEX, column: 1 },
+    to: { row: HEADER_ROW_INDEX + params.rows.length, column: lastColumn },
+  };
+
+  // Impressão em paisagem com ajuste à largura e rodapé numerado
+  worksheet.pageSetup = {
+    orientation: 'landscape',
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    margins: { left: 0.4, right: 0.4, top: 0.6, bottom: 0.6, header: 0.2, footer: 0.2 },
+  };
+  worksheet.headerFooter = {
+    oddFooter: '&LAgro Real Gestão&R&P de &N',
+  };
+
+  return workbook;
+}
+
+function downloadBinaryFile(
+  data: ArrayBuffer | Uint8Array,
+  fileName: string,
+  mimeType: string
+): void {
+  const blob = new Blob([data as BlobPart], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+async function exportBrandedWorkbook(params: BrandedWorkbookParams): Promise<void> {
+  const workbook = await buildBrandedWorkbook(params);
+  const buffer = await workbook.xlsx.writeBuffer();
+  downloadBinaryFile(
+    buffer as ArrayBuffer,
+    `${params.fileName}.xlsx`,
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+}
+
+export async function exportProductsWorkbook(products: Product[], format: 'xlsx' | 'csv' = 'xlsx'): Promise<void> {
+  const columns: BrandedColumn[] = [
+    { header: 'Código Interno' },
+    { header: 'SKU' },
+    { header: 'Nome Comercial', width: 38 },
+    { header: 'Categoria' },
+    { header: 'Marca' },
+    { header: 'Unidade', width: 9 },
+    { header: 'Classificação Operacional', width: 26 },
+    { header: 'Preço de Venda', width: 16, numberFormat: 'R$ #,##0.00' },
+    { header: 'Estoque Inicializado', width: 12 },
+    { header: 'Saldo Físico', numberFormat: '#,##0' },
+    { header: 'Reservado', numberFormat: '#,##0' },
+    { header: 'Saldo Disponível', numberFormat: '#,##0' },
+    { header: 'Estoque Mínimo', numberFormat: '#,##0' },
+    { header: 'Fornecedor', width: 22 },
+    { header: 'Situação', width: 10 },
+  ];
+
+  const rows = products.map((p) => [
+    p.internalCode,
+    p.sku,
+    p.name,
+    p.category,
+    p.brand,
+    p.unit,
+    CLASSIFICATION_LABELS[p.operationalClassification],
+    p.salePriceCents / 100,
+    p.stockInitialized ? 'Sim' : 'Não',
+    p.physicalStock,
+    p.reservedStock,
+    p.availableStock,
+    p.minStock,
+    p.supplierName,
+    p.active ? 'Ativo' : 'Inativo',
+  ]);
+
+  const totals: Array<string | number | null> = [
+    'TOTAL',
+    '',
+    `${products.length} produto(s)`,
+    '',
+    '',
+    '',
+    '',
+    null,
+    '',
+    products.reduce((acc, p) => acc + p.physicalStock, 0),
+    products.reduce((acc, p) => acc + p.reservedStock, 0),
+    products.reduce((acc, p) => acc + p.availableStock, 0),
+    products.reduce((acc, p) => acc + p.minStock, 0),
+    '',
+    '',
+  ];
+
   if (format === 'csv') {
-    exportRowsToCsv('catalogo_e_estoque_agro_real', rows);
+    exportRowsToCsv(
+      'catalogo_e_estoque_agro_real',
+      products.map((p) => ({
+        Codigo_Interno: p.internalCode,
+        SKU: p.sku,
+        Nome_Comercial: p.name,
+        Categoria: p.category,
+        Marca: p.brand,
+        Unidade: p.unit,
+        Classificacao_Operacional: CLASSIFICATION_LABELS[p.operationalClassification],
+        Preco_Venda_BRL: formatCurrency(p.salePriceCents),
+        Estoque_Inicializado: p.stockInitialized ? 'Sim' : 'Não',
+        Saldo_Fisico_Matriz: p.physicalStock,
+        Reservado: p.reservedStock,
+        Saldo_Disponivel: p.availableStock,
+        Estoque_Minimo: p.minStock,
+        Fornecedor: p.supplierName,
+        Ativo: p.active ? 'Ativo' : 'Inativo',
+      }))
+    );
   } else {
-    exportRowsToExcel('Produtos_Estoque', 'catalogo_e_estoque_agro_real', rows);
+    await exportBrandedWorkbook({
+      sheetName: 'Produtos_Estoque',
+      fileName: 'catalogo_e_estoque_agro_real',
+      title: 'Catálogo de Produtos e Posição de Estoque',
+      subtitle: `Posição atual · Gerado em ${formatDateTimeBR(new Date())}`,
+      columns,
+      rows,
+      totals,
+    });
   }
 }
 
-export function exportOrdersWorkbook(orders: Order[], format: 'xlsx' | 'csv' = 'xlsx'): void {
-  const rows = orders.map((o) => ({
-    Numero_Pedido: o.orderNumber,
-    Data_Criacao: formatDateTimeBR(o.createdAt),
-    Cliente: o.clientName,
-    Documento_Cliente: o.clientDocument,
-    Municipio_UF: o.clientCityState,
-    Vendedor: o.sellerName,
-    Status: ORDER_STATUS_LABELS[o.status],
-    Fluxo_Faturamento: BILLING_ROUTE_LABELS[o.billingRoute],
-    Condicao_Pagamento: o.paymentTerms,
-    Subtotal_BRL: formatCurrency(o.subtotalCents),
-    Desconto_BRL: formatCurrency(o.discountCents),
-    Total_Liquido_BRL: formatCurrency(o.totalCents),
-    Documento_Fiscal: o.fiscalDocNumber || '—',
-    Protocolo_Representada: o.externalPartnerRef || '—',
-    Data_Faturamento: o.billedAtIso ? formatDateTimeBR(o.billedAtIso) : '—',
-  }));
+export async function exportOrdersWorkbook(orders: Order[], format: 'xlsx' | 'csv' = 'xlsx'): Promise<void> {
+  const columns: BrandedColumn[] = [
+    { header: 'Número do Pedido', width: 18 },
+    { header: 'Data de Criação', width: 18 },
+    { header: 'Cliente', width: 32 },
+    { header: 'Documento do Cliente', width: 20 },
+    { header: 'Município/UF', width: 20 },
+    { header: 'Vendedor', width: 22 },
+    { header: 'Status', width: 22 },
+    { header: 'Fluxo de Faturamento', width: 28 },
+    { header: 'Condição de Pagamento', width: 24 },
+    { header: 'Subtotal', width: 15, numberFormat: 'R$ #,##0.00' },
+    { header: 'Desconto', width: 14, numberFormat: 'R$ #,##0.00' },
+    { header: 'Total Líquido', width: 15, numberFormat: 'R$ #,##0.00' },
+    { header: 'Documento Fiscal', width: 18 },
+    { header: 'Protocolo Representada', width: 22 },
+    { header: 'Data de Faturamento', width: 18 },
+  ];
+
+  const rows = orders.map((o) => [
+    o.orderNumber,
+    formatDateTimeBR(o.createdAt),
+    o.clientName,
+    o.clientDocument,
+    o.clientCityState,
+    o.sellerName,
+    ORDER_STATUS_LABELS[o.status],
+    BILLING_ROUTE_LABELS[o.billingRoute],
+    o.paymentTerms,
+    o.subtotalCents / 100,
+    o.discountCents / 100,
+    o.totalCents / 100,
+    o.fiscalDocNumber || '—',
+    o.externalPartnerRef || '—',
+    o.billedAtIso ? formatDateTimeBR(o.billedAtIso) : '—',
+  ]);
+
+  const totals: Array<string | number | null> = [
+    'TOTAL',
+    '',
+    `${orders.length} pedido(s)`,
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    orders.reduce((acc, o) => acc + o.subtotalCents, 0) / 100,
+    orders.reduce((acc, o) => acc + o.discountCents, 0) / 100,
+    orders.reduce((acc, o) => acc + o.totalCents, 0) / 100,
+    '',
+    '',
+    '',
+  ];
+
   if (format === 'csv') {
-    exportRowsToCsv('pedidos_comerciais_agro_real', rows);
+    exportRowsToCsv(
+      'pedidos_comerciais_agro_real',
+      orders.map((o) => ({
+        Numero_Pedido: o.orderNumber,
+        Data_Criacao: formatDateTimeBR(o.createdAt),
+        Cliente: o.clientName,
+        Documento_Cliente: o.clientDocument,
+        Municipio_UF: o.clientCityState,
+        Vendedor: o.sellerName,
+        Status: ORDER_STATUS_LABELS[o.status],
+        Fluxo_Faturamento: BILLING_ROUTE_LABELS[o.billingRoute],
+        Condicao_Pagamento: o.paymentTerms,
+        Subtotal_BRL: formatCurrency(o.subtotalCents),
+        Desconto_BRL: formatCurrency(o.discountCents),
+        Total_Liquido_BRL: formatCurrency(o.totalCents),
+        Documento_Fiscal: o.fiscalDocNumber || '—',
+        Protocolo_Representada: o.externalPartnerRef || '—',
+        Data_Faturamento: o.billedAtIso ? formatDateTimeBR(o.billedAtIso) : '—',
+      }))
+    );
   } else {
-    exportRowsToExcel('Pedidos', 'pedidos_comerciais_agro_real', rows);
+    await exportBrandedWorkbook({
+      sheetName: 'Pedidos',
+      fileName: 'pedidos_comerciais_agro_real',
+      title: 'Pedidos Comerciais',
+      subtitle: `Carteira de pedidos · Gerado em ${formatDateTimeBR(new Date())}`,
+      columns,
+      rows,
+      totals,
+    });
   }
 }
 
-export function exportMovementsWorkbook(
+export async function exportMovementsWorkbook(
   movements: StockMovement[],
   format: 'xlsx' | 'csv' = 'xlsx'
-): void {
-  const rows = movements.map((m) => ({
-    Data_Hora: formatDateTimeBR(m.createdAt),
-    Codigo_Produto: m.productCode,
-    Produto: m.productName,
-    Tipo_Operacao: MOVEMENT_TYPE_LABELS[m.movementType],
-    Quantidade: m.quantity,
-    Unidade: m.unit,
-    Fisico_Anterior: m.previousPhysical,
-    Fisico_Resultante: m.resultingPhysical,
-    Reservado_Anterior: m.previousReserved,
-    Reservado_Resultante: m.resultingReserved,
-    Disponivel_Resultante: m.resultingAvailable,
-    Pedido_Relacionado: m.orderNumber || '—',
-    Documento_Referencia: m.referenceDoc || '—',
-    Responsavel: m.actorName,
-    Justificativa: m.justification,
-  }));
+): Promise<void> {
+  const columns: BrandedColumn[] = [
+    { header: 'Data/Hora', width: 18 },
+    { header: 'Código do Produto', width: 16 },
+    { header: 'Produto', width: 34 },
+    { header: 'Tipo de Operação', width: 26 },
+    { header: 'Quantidade', width: 12, numberFormat: '#,##0' },
+    { header: 'Unidade', width: 9 },
+    { header: 'Físico Anterior', width: 13, numberFormat: '#,##0' },
+    { header: 'Físico Resultante', width: 13, numberFormat: '#,##0' },
+    { header: 'Reservado Anterior', width: 14, numberFormat: '#,##0' },
+    { header: 'Reservado Resultante', width: 14, numberFormat: '#,##0' },
+    { header: 'Disponível Resultante', width: 14, numberFormat: '#,##0' },
+    { header: 'Pedido Relacionado', width: 18 },
+    { header: 'Documento de Referência', width: 20 },
+    { header: 'Responsável', width: 22 },
+    { header: 'Justificativa', width: 40 },
+  ];
+
+  const rows = movements.map((m) => [
+    formatDateTimeBR(m.createdAt),
+    m.productCode,
+    m.productName,
+    MOVEMENT_TYPE_LABELS[m.movementType],
+    m.quantity,
+    m.unit,
+    m.previousPhysical,
+    m.resultingPhysical,
+    m.previousReserved,
+    m.resultingReserved,
+    m.resultingAvailable,
+    m.orderNumber || '—',
+    m.referenceDoc || '—',
+    m.actorName,
+    m.justification,
+  ]);
+
   if (format === 'csv') {
-    exportRowsToCsv('historico_movimentacoes_estoque_agro_real', rows);
+    exportRowsToCsv(
+      'historico_movimentacoes_estoque_agro_real',
+      movements.map((m) => ({
+        Data_Hora: formatDateTimeBR(m.createdAt),
+        Codigo_Produto: m.productCode,
+        Produto: m.productName,
+        Tipo_Operacao: MOVEMENT_TYPE_LABELS[m.movementType],
+        Quantidade: m.quantity,
+        Unidade: m.unit,
+        Fisico_Anterior: m.previousPhysical,
+        Fisico_Resultante: m.resultingPhysical,
+        Reservado_Anterior: m.previousReserved,
+        Reservado_Resultante: m.resultingReserved,
+        Disponivel_Resultante: m.resultingAvailable,
+        Pedido_Relacionado: m.orderNumber || '—',
+        Documento_Referencia: m.referenceDoc || '—',
+        Responsavel: m.actorName,
+        Justificativa: m.justification,
+      }))
+    );
   } else {
-    exportRowsToExcel('Movimentacoes', 'historico_movimentacoes_estoque_agro_real', rows);
+    await exportBrandedWorkbook({
+      sheetName: 'Movimentacoes',
+      fileName: 'historico_movimentacoes_estoque_agro_real',
+      title: 'Histórico de Movimentações de Estoque',
+      subtitle: `${movements.length} movimentação(ões) · Gerado em ${formatDateTimeBR(new Date())}`,
+      columns,
+      rows,
+    });
   }
 }
 
-export function exportClientsWorkbook(clients: Client[]): void {
-  const rows = clients.map((c) => ({
-    Codigo: c.code,
-    Nome_Razao_Social: c.name,
-    Propriedade_Fantasia: c.tradeName,
-    Tipo_Doc: c.documentType,
-    Documento: c.documentNumber,
-    Telefone: c.phone,
-    WhatsApp: c.whatsapp,
-    Municipio: c.city,
-    UF: c.state,
-    Vendedor_Responsavel: c.sellerName,
-    Limite_Credito_BRL: formatCurrency(c.creditLimitCents),
-    Status: c.active ? 'Ativo' : 'Inativo',
-  }));
-  exportRowsToExcel('Clientes', 'carteira_clientes_agro_real', rows);
+export async function exportClientsWorkbook(clients: Client[]): Promise<void> {
+  const columns: BrandedColumn[] = [
+    { header: 'Código', width: 12 },
+    { header: 'Nome / Razão Social', width: 34 },
+    { header: 'Propriedade / Fantasia', width: 28 },
+    { header: 'Tipo Doc.', width: 10 },
+    { header: 'Documento', width: 20 },
+    { header: 'Telefone', width: 16 },
+    { header: 'WhatsApp', width: 16 },
+    { header: 'Município', width: 18 },
+    { header: 'UF', width: 6 },
+    { header: 'Vendedor Responsável', width: 24 },
+    { header: 'Limite de Crédito', width: 16, numberFormat: 'R$ #,##0.00' },
+    { header: 'Status', width: 10 },
+  ];
+
+  const rows = clients.map((c) => [
+    c.code,
+    c.name,
+    c.tradeName,
+    c.documentType,
+    c.documentNumber,
+    c.phone,
+    c.whatsapp,
+    c.city,
+    c.state,
+    c.sellerName,
+    c.creditLimitCents / 100,
+    c.active ? 'Ativo' : 'Inativo',
+  ]);
+
+  const totals: Array<string | number | null> = [
+    'TOTAL',
+    `${clients.length} cliente(s)`,
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    clients.reduce((acc, c) => acc + c.creditLimitCents, 0) / 100,
+    '',
+  ];
+
+  await exportBrandedWorkbook({
+    sheetName: 'Clientes',
+    fileName: 'carteira_clientes_agro_real',
+    title: 'Carteira de Clientes',
+    subtitle: `Cadastro comercial · Gerado em ${formatDateTimeBR(new Date())}`,
+    columns,
+    rows,
+    totals,
+  });
 }
 
-export function exportLegacyInconsistencies(
+export async function exportLegacyInconsistencies(
   inconsistencies: Array<{
     severity: string;
     category: string;
@@ -281,20 +701,49 @@ export function exportLegacyInconsistencies(
     detail: string;
   }>,
   format: 'xlsx' | 'csv' = 'xlsx'
-): void {
-  const rows = inconsistencies.map((inc, index) => ({
-    Linha: index + 1,
-    Severidade: inc.severity,
-    Categoria: inc.category,
-    Codigo: inc.code || '—',
-    Produto_ou_Registro: inc.name || '—',
-    Origem: inc.source,
-    Detalhe: inc.detail,
-  }));
+): Promise<void> {
+  const columns: BrandedColumn[] = [
+    { header: 'Linha', width: 8, numberFormat: '#,##0' },
+    { header: 'Severidade', width: 12 },
+    { header: 'Categoria', width: 22 },
+    { header: 'Código', width: 16 },
+    { header: 'Produto ou Registro', width: 30 },
+    { header: 'Origem', width: 18 },
+    { header: 'Detalhe', width: 50 },
+  ];
+
+  const rows = inconsistencies.map((inc, index) => [
+    index + 1,
+    inc.severity,
+    inc.category,
+    inc.code || '—',
+    inc.name || '—',
+    inc.source,
+    inc.detail,
+  ]);
+
   if (format === 'csv') {
-    exportRowsToCsv('relatorio_inconsistencias_agro_real', rows);
+    exportRowsToCsv(
+      'relatorio_inconsistencias_agro_real',
+      inconsistencies.map((inc, index) => ({
+        Linha: index + 1,
+        Severidade: inc.severity,
+        Categoria: inc.category,
+        Codigo: inc.code || '—',
+        Produto_ou_Registro: inc.name || '—',
+        Origem: inc.source,
+        Detalhe: inc.detail,
+      }))
+    );
   } else {
-    exportRowsToExcel('Inconsistencias', 'relatorio_inconsistencias_agro_real', rows);
+    await exportBrandedWorkbook({
+      sheetName: 'Inconsistencias',
+      fileName: 'relatorio_inconsistencias_agro_real',
+      title: 'Relatório de Inconsistências do Pacote Legado',
+      subtitle: `${inconsistencies.length} inconsistência(ões) · Gerado em ${formatDateTimeBR(new Date())}`,
+      columns,
+      rows,
+    });
   }
 }
 

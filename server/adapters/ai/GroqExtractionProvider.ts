@@ -513,8 +513,13 @@ export class GroqExtractionProvider implements StockExtractionProvider {
         const isExtractionError = error instanceof ExtractionUpstreamError;
         const status = isExtractionError ? error.statusCode : 0;
         const upstreamStatus = isExtractionError ? error.upstreamStatus : undefined;
+        // HTTP 400 do provedor normalmente indica parâmetro/formato não suportado
+        // pelo modelo (ex.: response_format json_schema); vale tentar um formato
+        // mais simples. Autenticação, limite, indisponibilidade e modelo
+        // inexistente (404) não devem ser mascarados.
         const canFallback =
-          status === 422 || (status === 502 && upstreamStatus === 200);
+          status === 422 ||
+          (status === 502 && (upstreamStatus === 200 || upstreamStatus === 400));
         if (!canFallback) {
           throw error;
         }

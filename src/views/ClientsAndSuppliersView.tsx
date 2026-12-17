@@ -555,7 +555,7 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => exportClientsWorkbook(filteredClients)}
+            onClick={() => void exportClientsWorkbook(filteredClients)}
           >
             <Download className="w-4 h-4" />
             Exportar Excel

@@ -254,7 +254,7 @@ export const OrdersAndBillingView: React.FC<OrdersAndBillingViewProps> = ({
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => exportOrdersWorkbook(filteredOrders, 'xlsx')}
+            onClick={() => void exportOrdersWorkbook(filteredOrders, 'xlsx')}
           >
             <Download className="w-4 h-4" />
             Exportar Excel

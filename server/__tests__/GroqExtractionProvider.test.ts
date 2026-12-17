@@ -243,6 +243,36 @@ describe('GroqExtractionProvider', () => {
     expect(thirdRequest.provider).toBeUndefined();
   });
 
+  it('degrada o formato quando o provedor responde HTTP 400 ao modo estrito', async () => {
+    const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) => {
+      if (fetchMock.mock.calls.length === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: 'response_format json_schema is not supported' } }),
+          { status: 400, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(BASE_PAYLOAD) } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const provider = new GroqExtractionProvider({
+      apiKey: 'groq-test-key',
+      maxRetries: 0,
+      fetchImpl: fetchMock as typeof fetch,
+    });
+
+    const result = await provider.extract({
+      transcription: 'Saída de cinco sacos de milho.',
+      catalogSummary: CATALOG,
+    });
+
+    expect(result.payload.quantity).toBe(5);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const secondRequest = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(secondRequest.response_format.type).toBe('json_object');
+  });
+
   it('não repete a chamada quando o Groq responde erro de autenticação', async () => {
     const fetchMock = vi.fn(
       async (..._args: Parameters<typeof fetch>) =>

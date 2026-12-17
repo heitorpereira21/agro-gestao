@@ -327,7 +327,7 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => exportProductsWorkbook(filteredProducts, 'xlsx')}
+            onClick={() => void exportProductsWorkbook(filteredProducts, 'xlsx')}
           >
             <Download className="w-4 h-4" />
             Exportar Excel

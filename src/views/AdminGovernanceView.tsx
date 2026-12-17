@@ -644,11 +644,11 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({ mode }
     visibleOrders.some((o) => o.isDemo) ||
     staffDirectory.some((s) => s.isDemo);
 
-  const handleFullBackupExport = () => {
-    exportProductsWorkbook(products, 'xlsx');
-    exportClientsWorkbook(visibleClients);
-    exportOrdersWorkbook(visibleOrders, 'xlsx');
-    exportMovementsWorkbook(stockMovements, 'xlsx');
+  const handleFullBackupExport = async () => {
+    await exportProductsWorkbook(products, 'xlsx');
+    await exportClientsWorkbook(visibleClients);
+    await exportOrdersWorkbook(visibleOrders, 'xlsx');
+    await exportMovementsWorkbook(stockMovements, 'xlsx');
     toast.success('Pacote de planilhas de contingência e backup exportado.');
   };
 

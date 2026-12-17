@@ -195,8 +195,8 @@ export const StockControlView: React.FC = () => {
             size="sm"
             onClick={() =>
               activeTab === 'movements'
-                ? exportMovementsWorkbook(filteredMovements, 'xlsx')
-                : exportProductsWorkbook(filteredBalances, 'xlsx')
+                ? void exportMovementsWorkbook(filteredMovements, 'xlsx')
+                : void exportProductsWorkbook(filteredBalances, 'xlsx')
             }
           >
             <Download className="w-4 h-4" />

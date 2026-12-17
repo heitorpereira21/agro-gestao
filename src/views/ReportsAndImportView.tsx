@@ -1463,7 +1463,7 @@ export const ReportsAndImportView: React.FC<ReportsAndImportViewProps> = ({ mode
                     variant="outline"
                     size="sm"
                     onClick={() =>
-                      exportLegacyInconsistencies(legacyPreview.inconsistencies, 'xlsx')
+                      void exportLegacyInconsistencies(legacyPreview.inconsistencies, 'xlsx')
                     }
                   >
                     <FileSpreadsheet className="w-4 h-4 text-[#103E70]" />
@@ -1657,7 +1657,7 @@ export const ReportsAndImportView: React.FC<ReportsAndImportViewProps> = ({ mode
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => exportProductsWorkbook(products, 'xlsx')}
+                onClick={() => void exportProductsWorkbook(products, 'xlsx')}
               >
                 <Download className="w-4 h-4" />
                 Produtos & Estoque (.xlsx)
@@ -1666,7 +1666,7 @@ export const ReportsAndImportView: React.FC<ReportsAndImportViewProps> = ({ mode
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => exportClientsWorkbook(visibleClients)}
+                onClick={() => void exportClientsWorkbook(visibleClients)}
               >
                 <Download className="w-4 h-4" />
                 Carteira Clientes (.xlsx)
@@ -1675,7 +1675,7 @@ export const ReportsAndImportView: React.FC<ReportsAndImportViewProps> = ({ mode
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => exportOrdersWorkbook(visibleOrders, 'xlsx')}
+                onClick={() => void exportOrdersWorkbook(visibleOrders, 'xlsx')}
               >
                 <Download className="w-4 h-4" />
                 Pedidos (.xlsx)
@@ -1684,7 +1684,7 @@ export const ReportsAndImportView: React.FC<ReportsAndImportViewProps> = ({ mode
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => exportMovementsWorkbook(stockMovements, 'csv')}
+                onClick={() => void exportMovementsWorkbook(stockMovements, 'csv')}
               >
                 <Download className="w-4 h-4" />
                 Movimentações (.csv)
