@@ -280,9 +280,9 @@ export function validateExtractedStockRequest(
 
   const { exact, candidates } = findCatalogMatches(extracted, catalog);
 
-  // Para PEDIDO com itens, a validação é feita item a item (validatedItems);
-  // não penalizamos a proposta pelos campos únicos legados.
-  const isItemizedOrder = intent === 'PEDIDO' && validatedItems.length > 0;
+  // Com itens identificados (pedido OU movimentação multi-produto), a validação
+  // é feita item a item (validatedItems); não penalizamos pelos campos únicos.
+  const isItemizedOrder = validatedItems.length > 0;
 
   if (!exact && !isItemizedOrder) {
     if (candidates.length > 1) {

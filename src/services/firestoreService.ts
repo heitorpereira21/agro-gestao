@@ -2121,69 +2121,91 @@ export async function commitConfirmedClientImport(params: {
   assertPermission(session.activeRole, 'IMPORT_EXPORT_DATA', 'importar planilhas de clientes');
   if (validItems.length === 0) return 0;
 
-  const batch = writeBatch(db);
-  for (const item of validItems) {
-    const matchedSeller = staffDirectory.find(
-      (s) => s.email.toLowerCase() === item.sellerEmail.toLowerCase()
-    );
-    const sellerEmail = matchedSeller?.email ?? session.activeEmail;
-    const sellerName = matchedSeller?.name ?? session.activeName;
-    const sellerStaffId = matchedSeller?.id ?? session.authUid;
-    const authorizedEmails = buildAuthorizedEmails(staffDirectory, [session.authEmail, sellerEmail]);
-    const clientId = generateSafeId('cli');
+  // O Firestore limita 500 gravações por writeBatch: lotes de 400.
+  const BATCH_CHUNK_SIZE = 400;
+  let written = 0;
 
-    batch.set(doc(db, 'clients', clientId), {
-      code: item.code,
-      name: item.name,
-      tradeName: item.tradeName,
-      documentType: item.documentType,
-      documentNumber: item.documentNumber,
-      stateRegistration: '',
-      contactName: '',
-      phone: item.phone,
-      whatsapp: item.whatsapp,
-      email: item.email,
-      address: item.address,
-      city: item.city,
-      state: item.state,
-      commercialInfo: `Importado de ${sourceFileName}`,
-      allowedPaymentTerms: item.paymentTerms,
-      creditLimitCents: item.creditLimitCents,
-      notes: '',
-      sellerStaffId,
-      sellerName,
-      sellerEmail,
-      active: true,
+  try {
+    for (let start = 0; start < validItems.length; start += BATCH_CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const chunk = validItems.slice(start, start + BATCH_CHUNK_SIZE);
+
+      for (const item of chunk) {
+        const matchedSeller = staffDirectory.find(
+          (s) => s.email.toLowerCase() === item.sellerEmail.toLowerCase()
+        );
+        const sellerEmail = matchedSeller?.email ?? session.activeEmail;
+        const sellerName = matchedSeller?.name ?? session.activeName;
+        const sellerStaffId = matchedSeller?.id ?? session.authUid;
+        const authorizedEmails = buildAuthorizedEmails(staffDirectory, [
+          session.authEmail,
+          sellerEmail,
+        ]);
+        const clientId = generateSafeId('cli');
+
+        batch.set(doc(db, 'clients', clientId), {
+          code: item.code,
+          name: item.name,
+          tradeName: item.tradeName,
+          documentType: item.documentType,
+          documentNumber: item.documentNumber,
+          stateRegistration: '',
+          contactName: '',
+          phone: item.phone,
+          whatsapp: item.whatsapp,
+          email: item.email,
+          address: item.address,
+          city: item.city,
+          state: item.state,
+          commercialInfo: `Importado de ${sourceFileName}`,
+          allowedPaymentTerms: item.paymentTerms,
+          creditLimitCents: item.creditLimitCents,
+          notes: '',
+          sellerStaffId,
+          sellerName,
+          sellerEmail,
+          active: true,
+          isDemo: false,
+          authorizedEmails,
+          createdByUid: session.authUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      written += chunk.length;
+    }
+
+    const auditBatch = writeBatch(db);
+    auditBatch.set(doc(db, 'audit_logs', generateSafeId('aud')), {
+      module: AuditModule.IMPORTACAO,
+      action: 'IMPORTACAO_CLIENTES_CONFIRMADA',
+      entityType: 'ClientBatch',
+      entityId: generateSafeId('imp'),
+      summary: `Importação confirmada de ${validItems.length} clientes a partir de "${sourceFileName}".`,
+      changeDetails: `Origem: ${sourceFileName}; lotes de ${BATCH_CHUNK_SIZE}`,
+      actorUid: session.authUid,
+      actorName: sanitizeText(session.activeName, 120),
+      actorEmail: sanitizeText(session.activeEmail, 160),
+      actorRole: session.activeRole,
       isDemo: false,
-      authorizedEmails,
+      authorizedEmails: [BOOTSTRAPPED_ADMIN_EMAIL],
       createdByUid: session.authUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-  }
+    await auditBatch.commit();
 
-  batch.set(doc(db, 'audit_logs', generateSafeId('aud')), {
-    module: AuditModule.IMPORTACAO,
-    action: 'IMPORTACAO_CLIENTES_CONFIRMADA',
-    entityType: 'ClientBatch',
-    entityId: generateSafeId('imp'),
-    summary: `Importação confirmada de ${validItems.length} clientes a partir de "${sourceFileName}".`,
-    changeDetails: `Origem: ${sourceFileName}`,
-    actorUid: session.authUid,
-    actorName: sanitizeText(session.activeName, 120),
-    actorEmail: sanitizeText(session.activeEmail, 160),
-    actorRole: session.activeRole,
-    isDemo: false,
-    authorizedEmails: [BOOTSTRAPPED_ADMIN_EMAIL],
-    createdByUid: session.authUid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  try {
-    await batch.commit();
-    return validItems.length;
+    return written;
   } catch (error) {
+    if (written > 0) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Importação interrompida após ${written} cliente(s) gravado(s). ` +
+          `Os registros já gravados permanecem; reimporte apenas os restantes. Detalhe: ${detail}`
+      );
+    }
     handleFirestoreError(error, OperationType.WRITE, 'clients/import');
   }
 }

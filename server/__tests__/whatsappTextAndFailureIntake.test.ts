@@ -613,6 +613,82 @@ describe('WhatsApp Intake — texto, falhas de IA/transcrição, desconhecidos e
     expect(await ctx.repository.listRequests()).toHaveLength(1);
   });
 
+  it('divide movimentação com vários produtos em uma proposta por item', async () => {
+    const multiItemExtraction = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  operation: 'SAIDA',
+                  intent: 'MOVIMENTACAO_ESTOQUE',
+                  productQuery: '',
+                  matchedProductId: null,
+                  matchedProductCode: null,
+                  quantity: null,
+                  unit: null,
+                  customerQuery: null,
+                  unitPrice: null,
+                  items: [
+                    {
+                      productQuery: 'milho',
+                      matchedProductId: 'prod_milho',
+                      matchedProductCode: 'AGRO-MILHO-60',
+                      quantity: 1,
+                      unit: 'saco',
+                      notes: null,
+                    },
+                    {
+                      productQuery: 'milho',
+                      matchedProductId: 'prod_milho',
+                      matchedProductCode: 'AGRO-MILHO-60',
+                      quantity: 5,
+                      unit: 'saco',
+                      notes: null,
+                    },
+                  ],
+                  notes: '',
+                  ambiguities: [],
+                  missingInformation: [],
+                  confidence: 0.9,
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    ) as unknown as typeof fetch;
+
+    const ctx = await startIntakeServer({ openRouterFetch: multiItemExtraction });
+    servers.push(ctx.server);
+
+    const res = await postWebhook(ctx.baseUrl, {
+      messageId: 'wamid.multi.001',
+      from: '34999887766',
+      text: 'saida 2 produtos',
+    });
+    expect(res.status).toBe(202);
+
+    const requests = await ctx.repository.listRequests();
+    expect(requests).toHaveLength(2);
+    expect(requests.map((r) => r.extractedData.quantity).sort()).toEqual([1, 5]);
+    expect(requests.every((r) => r.messageId.startsWith('wamid.multi.001#'))).toBe(true);
+    expect(requests.every((r) => r.directStockMutationAttempted === false)).toBe(true);
+
+    // Replay da mesma mensagem não duplica as propostas.
+    const replay = await postWebhook(ctx.baseUrl, {
+      messageId: 'wamid.multi.001',
+      from: '34999887766',
+      text: 'saida 2 produtos',
+    });
+    expect(((await replay.json()) as { outcome: string }).outcome).toBe(
+      'DUPLICATE_IGNORED'
+    );
+    expect(await ctx.repository.listRequests()).toHaveLength(2);
+  });
+
   it('texto com produto não cadastrado gera NEEDS_DISAMBIGUATION', async () => {
     const openRouterNoMatch = vi.fn(async () =>
       new Response(

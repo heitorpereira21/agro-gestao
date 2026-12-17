@@ -18,6 +18,7 @@ import {
   PendingStockRequest,
   StockRequestStatus,
   ValidatedStockExtraction,
+  ValidatedStockItem,
   WhatsAppReplySender,
 } from '../types/whatsappAudio';
 import { validateExtractedStockRequest } from './stockRequestValidator';
@@ -488,6 +489,28 @@ export class WhatsAppAudioIntakeService {
       // segue o fluxo normal criando uma nova solicitação abaixo.
     }
 
+    // 5c. Movimentação com vários produtos: uma proposta por item, para que cada
+    // produto seja aprovado individualmente (o fluxo de aprovação é por produto).
+    const movementItems = validatedExtraction.validatedItems ?? [];
+    if (validatedExtraction.intent !== 'PEDIDO' && movementItems.length > 1) {
+      let firstResult: IntakeExecutionResult | null = null;
+      for (const [index, item] of movementItems.entries()) {
+        const result = await this.persistPendingRequest({
+          message: { ...message, messageId: `${message.messageId}#${index + 1}` },
+          staffMember,
+          maskedPhone,
+          nowIso,
+          transcriptionText,
+          transcriptionProviderName,
+          extractionModel,
+          validatedExtraction: this.buildItemExtraction(validatedExtraction, item),
+          sendReply: index === movementItems.length - 1,
+        });
+        firstResult ??= result;
+      }
+      return firstResult!;
+    }
+
     // 6. Persistir proposta pendente (estoque somente é alterado após aprovação administrativa)
     return this.persistPendingRequest({
       message,
@@ -499,6 +522,33 @@ export class WhatsAppAudioIntakeService {
       extractionModel,
       validatedExtraction,
     });
+  }
+
+  /** Converte a extração multi-item em uma extração de item único para aprovação. */
+  private buildItemExtraction(
+    base: ValidatedStockExtraction,
+    item: ValidatedStockItem
+  ): ValidatedStockExtraction {
+    const ready =
+      item.matchedProduct !== null &&
+      item.quantity !== null &&
+      item.ambiguities.length === 0;
+    const genericAmbiguities = base.ambiguities.filter(
+      (warning) => !warning.startsWith('Item ')
+    );
+    return {
+      ...base,
+      matchedProduct: item.matchedProduct,
+      candidateProducts: item.candidateProducts,
+      quantity: item.quantity,
+      unit: item.unit,
+      unitPriceCents: item.unitPriceCents ?? base.unitPriceCents ?? null,
+      ambiguities: Array.from(
+        new Set([...genericAmbiguities, ...item.ambiguities])
+      ),
+      validationStatus: ready ? 'READY_FOR_REVIEW' : 'NEEDS_DISAMBIGUATION',
+      validatedItems: [item],
+    };
   }
 
   private formatFailureReason(err: unknown, stage: string): string {
@@ -651,8 +701,11 @@ export class WhatsAppAudioIntakeService {
     transcriptionProviderName: string;
     extractionModel: string;
     validatedExtraction: ValidatedStockExtraction;
+    /** false quando a mensagem gerou várias propostas e a resposta deve sair uma única vez. */
+    sendReply?: boolean;
   }): Promise<IntakeExecutionResult> {
     const { message, staffMember, maskedPhone, nowIso, validatedExtraction } = params;
+    const shouldSendReply = params.sendReply ?? true;
 
     const hasUsableData =
       validatedExtraction.matchedProduct !== null ||
@@ -728,7 +781,7 @@ export class WhatsAppAudioIntakeService {
     const needsClarification =
       validatedExtraction.validationStatus === 'NEEDS_DISAMBIGUATION' ||
       validatedExtraction.ambiguities.length > 0;
-    if ((this.replyOnReceive || needsClarification) && this.sendReply) {
+    if (shouldSendReply && (this.replyOnReceive || needsClarification) && this.sendReply) {
       try {
         const sent = await this.sendReply(
           normalizePhoneDigits(message.senderPhone),

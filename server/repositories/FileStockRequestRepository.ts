@@ -190,6 +190,8 @@ export class FileStockRequestRepository implements StockRequestRepository {
       this.state.requests.find(
         (r) =>
           r.messageId === messageId ||
+          // Mensagem dividida em uma proposta por item: base#1, base#2...
+          r.messageId.startsWith(`${messageId}#`) ||
           (r.clarificationMessageIds ?? []).includes(messageId)
       ) ?? null
     );

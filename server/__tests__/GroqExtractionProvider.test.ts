@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GroqExtractionProvider } from '../adapters/ai/GroqExtractionProvider';
+import {
+  GroqExtractionProvider,
+  selectRelevantCatalog,
+} from '../adapters/ai/GroqExtractionProvider';
 import { validateExtractedStockRequest } from '../services/stockRequestValidator';
 import { OperationalClassification } from '../../src/domain/types';
 import { CatalogProductRef } from '../types/whatsappAudio';
@@ -56,6 +59,57 @@ async function extract(content: unknown) {
   const { provider } = createProvider(content);
   return provider.extract({ transcription: 'Saída de cinco sacos de milho.', catalogSummary: CATALOG });
 }
+
+describe('selectRelevantCatalog (economia de tokens)', () => {
+  const makeProduct = (
+    id: string,
+    name: string,
+    category = 'Peças'
+  ): CatalogProductRef => ({
+    id,
+    internalCode: id.toUpperCase(),
+    sku: id.toUpperCase(),
+    name,
+    category,
+    brand: 'DeLaval',
+    unit: 'UN',
+    operationalClassification: OperationalClassification.ESTOQUE_PROPRIO,
+    availableStock: 1,
+    physicalStock: 1,
+    active: true,
+  });
+
+  const catalog = [
+    makeProduct('p1', 'BICO INJETOR ORDENHA VERDE'),
+    makeProduct('p2', 'BICO INJETOR ORDENHA AZUL'),
+    makeProduct('p3', 'MANGUEIRA DE ORDENHA'),
+    makeProduct('p4', 'TANQUE RESFRIADOR 2000L', 'Equipamentos'),
+  ];
+
+  it('envia apenas produtos relevantes para a mensagem', () => {
+    const selected = selectRelevantCatalog(catalog, 'Saíram 2 mangueiras de ordenha');
+    expect(selected.map((p) => p.id)).toContain('p3');
+    expect(selected.map((p) => p.id)).not.toContain('p4');
+  });
+
+  it('mantém candidatos ambíguos quando a mensagem cita vários produtos parecidos', () => {
+    const selected = selectRelevantCatalog(catalog, 'Preciso de bico injetor');
+    expect(selected.map((p) => p.id)).toEqual(expect.arrayContaining(['p1', 'p2']));
+  });
+
+  it('respeita o limite máximo de itens enviados', () => {
+    const bigCatalog = Array.from({ length: 100 }, (_v, i) =>
+      makeProduct(`p${i}`, `PRODUTO DE OLHAL ${i}`)
+    );
+    expect(selectRelevantCatalog(bigCatalog, 'produto de olhal', 40)).toHaveLength(40);
+  });
+
+  it('sem correspondência, envia os primeiros itens para detecção de ambiguidade', () => {
+    const selected = selectRelevantCatalog(catalog, 'mensagem sem nomes de produto', 2);
+    expect(selected).toHaveLength(2);
+    expect(selected[0].id).toBe('p1');
+  });
+});
 
 describe('GroqExtractionProvider', () => {
   it('valida JSON e solicita structured output estrito com o enum completo', async () => {

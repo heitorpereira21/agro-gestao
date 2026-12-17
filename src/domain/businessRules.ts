@@ -711,6 +711,7 @@ export function previewClientImport(
       .filter((d) => d.length > 0)
   );
   const seenCodes = new Set<string>();
+  const seenDocsInFile = new Set<string>();
 
   const rows: ImportRowValidationResult<NormalizedClientImport>[] = rawRows.map((raw, idx) => {
     const rowNumber = idx + 2;
@@ -744,12 +745,16 @@ export function previewClientImport(
     if (
       existingCodes.has(code) ||
       seenCodes.has(code) ||
-      (cleanDigits.length > 0 && existingDocs.has(cleanDigits))
+      (cleanDigits.length > 0 &&
+        (existingDocs.has(cleanDigits) || seenDocsInFile.has(cleanDigits)))
     ) {
       isDuplicate = true;
-      errors.push(`Cliente duplicado (código "${code}" ou documento já cadastrado).`);
+      errors.push(
+        `Cliente duplicado (código "${code}" ou documento repetido no arquivo/cadastro).`
+      );
     }
     if (code) seenCodes.add(code);
+    if (cleanDigits) seenDocsInFile.add(cleanDigits);
 
     const paymentTerms = termsRaw
       .split(/[;,]/)

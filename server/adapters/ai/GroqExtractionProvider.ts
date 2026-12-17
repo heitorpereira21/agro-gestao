@@ -362,6 +362,59 @@ function normalizeExtractedPayload(value: unknown): unknown {
   return normalized;
 }
 
+const PROMPT_STOPWORDS = new Set([
+  'de', 'da', 'do', 'das', 'dos', 'para', 'por', 'com', 'sem', 'uma', 'uns', 'umas',
+  'que', 'se', 'ao', 'aos', 'em', 'no', 'na', 'nos', 'nas', 'cliente', 'vendedor',
+  'pedido', 'saiu', 'sairam', 'entrada', 'saida', 'recebi', 'vendi', 'devolveu',
+  'unidade', 'unidades', 'reais', 'cada', 'estoque', 'produto', 'favor',
+]);
+
+function normalizeForMatch(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+/**
+ * Seleciona apenas os produtos potencialmente relevantes para a mensagem,
+ * reduzindo drasticamente o consumo de tokens por chamada (limite TPM do Groq).
+ * Sem correspondência, envia os primeiros itens para ainda permitir a detecção
+ * de ambiguidade pelo modelo.
+ */
+export function selectRelevantCatalog(
+  catalog: CatalogProductRef[],
+  messageText: string,
+  maxItems = 40
+): CatalogProductRef[] {
+  const tokens = Array.from(
+    new Set(
+      normalizeForMatch(messageText)
+        .split(/[^a-z0-9]+/)
+        .filter((token) => token.length >= 3 && !PROMPT_STOPWORDS.has(token))
+    )
+  );
+
+  if (tokens.length === 0) return catalog.slice(0, maxItems);
+
+  const scored = catalog
+    .map((product) => {
+      const haystack = normalizeForMatch(
+        `${product.internalCode} ${product.sku} ${product.name} ${product.brand} ${product.category}`
+      );
+      let hits = 0;
+      for (const token of tokens) {
+        if (haystack.includes(token)) hits += 1;
+      }
+      return { product, hits };
+    })
+    .filter((entry) => entry.hits > 0)
+    .sort((a, b) => b.hits - a.hits || a.product.name.localeCompare(b.product.name));
+
+  if (scored.length === 0) return catalog.slice(0, maxItems);
+  return scored.slice(0, maxItems).map((entry) => entry.product);
+}
+
 function describeSchemaIssues(error: z.ZodError): string {
   const knownFields = new Set([
     'operation',
@@ -460,11 +513,14 @@ export class GroqExtractionProvider implements StockExtractionProvider {
       throw new ExtractionUpstreamError('GROQ_API_KEY não configurada no servidor.', 503);
     }
 
-    const catalogLines = input.catalogSummary
-      .slice(0, 120)
+    // Somente produtos relevantes para a mensagem (economia de tokens/TMP).
+    const catalogLines = selectRelevantCatalog(
+      input.catalogSummary,
+      input.transcription
+    )
       .map(
         (p) =>
-          `${p.id} | ${p.internalCode} | ${p.name} | unidade:${p.unit} | class:${p.operationalClassification}`
+          `${p.id}|${p.internalCode}|${p.name}|un:${p.unit}|cls:${p.operationalClassification}`
       )
       .join('\n');
 
@@ -477,7 +533,7 @@ export class GroqExtractionProvider implements StockExtractionProvider {
       '4. Liste dados ausentes ou ambíguos (ex: quantidade, produto, unidade, cliente) em missingInformation para revisão humana.',
       '5. operation deve ser exatamente um destes valores: ENTRADA, SAIDA, VENDA, DEVOLUCAO, TRANSFERENCIA, AJUSTE, NECESSIDADE_COMPRA ou INDEFINIDA. Use INDEFINIDA e peça confirmação se não puder classificar com segurança.',
       '6. intent distingue a natureza da mensagem: PEDIDO = o vendedor registra um pedido de venda/mercadoria (NÃO significa que a mercadoria já saiu do estoque); MOVIMENTACAO_ESTOQUE = entrada, saída, devolução, transferência ou ajuste físico; CONSULTA = pergunta sobre produto, preço ou saldo; INDEFINIDA = não foi possível compreender.',
-      '7. Para PEDIDO, preencha items com TODOS os produtos pedidos (productQuery, matchedProductId, matchedProductCode, quantity, unit, notes). Um pedido pode ter vários itens. Se só houver um item, use o mesmo dado em items e nos campos únicos.',
+      '7. Sempre que a mensagem citar MAIS DE UM produto (pedido ou movimentação), preencha items com TODOS os itens (productQuery, matchedProductId, matchedProductCode, quantity, unit, notes). Códigos numéricos citados devem ser procurados em internalCode/SKU do catálogo. Se só houver um item, use o mesmo dado em items e nos campos únicos.',
       '8. quantity deve ser um número positivo ou null. Não converta texto incerto em quantidade.',
       '9. Retorne todos os campos do schema, sem campos extras, texto adicional ou Markdown. Campos sem valor devem usar null, string vazia ou array vazio conforme o tipo.',
     ].join('\n');
