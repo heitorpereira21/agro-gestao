@@ -7,6 +7,7 @@ import {
   Compass,
   FileSpreadsheet,
   LayoutDashboard,
+  LogOut,
   Menu,
   Mic,
   Package,
@@ -183,6 +184,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     products,
     visibleOrders,
     settings,
+    signOut,
   } = useApp();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -469,6 +471,14 @@ export const AppShell: React.FC<AppShellProps> = ({
             <p className="truncate">
               {ROLE_LABELS[session.activeRole]} · BR-040 KM 794
             </p>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-200 hover:text-white hover:underline cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sair da conta
+            </button>
           </div>
         )}
       </aside>
@@ -849,20 +859,31 @@ export const AppShell: React.FC<AppShellProps> = ({
           )}
 
           <div className="pt-4 border-t border-[#DCE4EE] flex flex-wrap items-center justify-between gap-3">
-            {session.isSimulatingRole ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {session.isSimulatingRole && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setSimulatedIdentity(null);
+                    setProfileOpen(false);
+                  }}
+                >
+                  Voltar à Administração Geral
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => {
-                  setSimulatedIdentity(null);
                   setProfileOpen(false);
+                  void signOut();
                 }}
               >
-                Voltar à Administração Geral
+                <LogOut className="w-4 h-4 text-[#92141A]" />
+                Sair da conta
               </Button>
-            ) : (
-              <span />
-            )}
+            </div>
             <Button type="button" onClick={() => setProfileOpen(false)}>
               Fechar
             </Button>
