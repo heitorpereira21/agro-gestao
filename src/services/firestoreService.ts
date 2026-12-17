@@ -1,8 +1,10 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   runTransaction,
   serverTimestamp,
@@ -524,6 +526,112 @@ export async function saveProductWithCost(params: {
   } catch (error) {
     if (error instanceof BusinessRuleError) throw error;
     handleFirestoreError(error, OperationType.WRITE, `products/${productId}`);
+  }
+}
+
+/**
+ * Ativa ou desativa um produto com um clique.
+ * Desativar é reversível e preserva todo o histórico; é o caminho recomendado
+ * para itens que já foram usados em pedidos ou movimentações.
+ */
+export async function setProductActiveState(params: {
+  session: ActingSession;
+  product: Product;
+  active: boolean;
+}): Promise<void> {
+  const { session, product, active } = params;
+  assertPermission(session.activeRole, 'MANAGE_PRODUCTS', 'ativar ou desativar produtos');
+
+  try {
+    await updateDoc(doc(db, 'products', product.id), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      session,
+      module: AuditModule.PRODUTOS,
+      action: active ? 'PRODUTO_REATIVADO' : 'PRODUTO_DESATIVADO',
+      entityType: 'Product',
+      entityId: product.id,
+      summary: `Produto "${product.name}" (${product.internalCode}) ${active ? 'reativado' : 'desativado'}.`,
+      changeDetails: `Status anterior: ${product.active ? 'Ativo' : 'Inativo'} -> ${active ? 'Ativo' : 'Inativo'}. Histórico preservado.`,
+      isDemo: product.isDemo,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `products/${product.id}`);
+  }
+}
+
+/**
+ * Exclui um produto SOMENTE se ele nunca foi usado (sem movimentações,
+ * itens de pedido, entregas ou reservas). As referências são verificadas
+ * diretamente no Firestore, não em listas parciais da tela.
+ * Para produtos com histórico, use a desativação.
+ */
+export async function deleteUnusedProductRecord(params: {
+  session: ActingSession;
+  product: Product;
+}): Promise<{ deleted: boolean; reason?: string }> {
+  const { session, product } = params;
+  assertPermission(session.activeRole, 'MANAGE_PRODUCTS', 'excluir produtos');
+
+  try {
+    const checkedCollections: Array<{ label: string; name: string }> = [
+      { label: 'movimentações de estoque', name: 'stock_movements' },
+      { label: 'itens de pedidos', name: 'order_items' },
+      { label: 'entregas de pedidos', name: 'order_deliveries' },
+    ];
+
+    const usedBy: string[] = [];
+    for (const entry of checkedCollections) {
+      const snap = await getDocs(
+        query(
+          collection(db, entry.name),
+          where('productId', '==', product.id),
+          limit(1)
+        )
+      );
+      if (!snap.empty) usedBy.push(entry.label);
+    }
+
+    if (product.reservedStock > 0) usedBy.push('reservas ativas em pedidos');
+
+    if (usedBy.length > 0) {
+      return {
+        deleted: false,
+        reason: `Este produto possui ${usedBy.join(', ')} vinculados e não pode ser excluído. Desative-o para retirá-lo do catálogo sem perder o histórico.`,
+      };
+    }
+
+    await deleteDoc(doc(db, 'products', product.id));
+
+    // Custo restrito associado (a regra permite a limpeza após excluir o produto).
+    try {
+      const costRef = doc(db, 'product_costs', product.id);
+      const costSnap = await getDoc(costRef);
+      if (costSnap.exists()) {
+        await deleteDoc(costRef);
+      }
+    } catch {
+      // Custo órfão não bloqueia a exclusão do produto.
+    }
+
+    await recordAuditLog({
+      session,
+      module: AuditModule.PRODUTOS,
+      action: 'PRODUTO_EXCLUIDO',
+      entityType: 'Product',
+      entityId: product.id,
+      summary: `Produto sem uso "${product.name}" (${product.internalCode}) excluído.`,
+      changeDetails: `Sem movimentações, itens de pedido, entregas ou reservas. Código: ${product.internalCode}; SKU: ${product.sku}.`,
+      isDemo: product.isDemo,
+    });
+
+    return { deleted: true };
+  } catch (error) {
+    if (error instanceof BusinessRuleError) throw error;
+    handleFirestoreError(error, OperationType.DELETE, `products/${product.id}`);
   }
 }
 

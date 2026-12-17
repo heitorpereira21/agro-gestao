@@ -960,7 +960,9 @@ service cloud.firestore {
               'physicalStock', 'reservedStock', 'availableStock', 'updatedAt'
             ]))
         );
-      allow delete: if isValidId(productId) && isAdmin() && existing().isDemo == true;
+      // Administradores podem excluir produtos; a interface bloqueia a exclusão
+      // de itens com histórico (movimentações, pedidos, entregas ou reservas).
+      allow delete: if isValidId(productId) && isAdmin();
     }
 
     match /product_costs/{productId} {
@@ -989,7 +991,13 @@ service cloud.firestore {
           'simplesBps', 'beforeTaxValueCents', 'pricingAuditNote',
           'lastPurchaseDoc', 'internalMarginNotes', 'updatedAt'
         ]);
-      allow delete: if isValidId(productId) && isAdmin() && existing().isDemo == true;
+      // Permite limpar o custo quando o produto já foi excluído (cascata) ou é demo.
+      allow delete: if isValidId(productId) &&
+        isAdmin() &&
+        (
+          existing().isDemo == true ||
+          !exists(/databases/$(database)/documents/products/$(productId))
+        );
     }
 
     match /clients/{clientId} {

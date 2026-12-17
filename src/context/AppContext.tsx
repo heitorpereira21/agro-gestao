@@ -799,11 +799,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const effectiveAuthEmail = (firebaseUser.email ?? '').toLowerCase();
-    const isBootstrappedReal = effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+    const isFullAdmin =
+      effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL || isRealAdmin;
 
     setLoadingInactiveProducts(true);
     try {
-      const q = isBootstrappedReal
+      const q = isFullAdmin
         ? query(collection(db, 'products'), where('active', '==', false), limit(12000))
         : query(
             collection(db, 'products'),
@@ -824,7 +825,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       setLoadingInactiveProducts(false);
     }
-  }, [authReady, firebaseUser, inactiveProducts, inactiveProductsLoaded, loadingInactiveProducts]);
+  }, [authReady, firebaseUser, inactiveProducts, inactiveProductsLoaded, loadingInactiveProducts, isRealAdmin]);
 
   const ensureProductCostsLoaded = useCallback(
     async (productIds: string[], forceRefresh = false): Promise<void> => {

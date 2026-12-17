@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 import {
   Button,
   ClassificationText,
+  ConfirmDialog,
   EmptyState,
   Input,
   Modal,
@@ -32,7 +33,11 @@ import {
 import { MEDIA_ASSETS, resolveProductImageSrc } from '../lib/mediaAssets';
 import { centsToDecimalInput, formatCurrency } from '../lib/utils';
 import { exportProductsWorkbook } from '../services/exportService';
-import { saveProductWithCost } from '../services/firestoreService';
+import {
+  deleteUnusedProductRecord,
+  saveProductWithCost,
+  setProductActiveState,
+} from '../services/firestoreService';
 
 const PRESET_PRODUCT_IMAGES = [
   {
@@ -90,6 +95,8 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [saving, setSaving] = useState(false);
+  const [busyProductId, setBusyProductId] = useState<string | null>(null);
+  const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<Product | null>(null);
 
   const canManage = session ? hasPermission(session.activeRole, 'MANAGE_PRODUCTS') : false;
   const showCost = session ? canViewCostPrice(session.activeRole) : false;
@@ -232,6 +239,48 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
       active: prod.active,
     });
     setModalOpen(true);
+  };
+
+  const handleToggleProductActive = async (prod: Product) => {
+    if (!session) return;
+    setBusyProductId(prod.id);
+    try {
+      await setProductActiveState({
+        session,
+        product: prod,
+        active: !prod.active,
+      });
+      toast.success(
+        prod.active
+          ? 'Produto desativado. Ele sai do catálogo comercial, mas o histórico é preservado.'
+          : 'Produto reativado no catálogo.'
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao alterar o produto.');
+    } finally {
+      setBusyProductId(null);
+    }
+  };
+
+  const handleConfirmDeleteProduct = async () => {
+    if (!confirmDeleteProduct || !session) return;
+    setBusyProductId(confirmDeleteProduct.id);
+    try {
+      const result = await deleteUnusedProductRecord({
+        session,
+        product: confirmDeleteProduct,
+      });
+      if (result.deleted) {
+        toast.success('Produto excluído definitivamente.');
+      } else {
+        toast.error(result.reason ?? 'Não foi possível excluir o produto.');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao excluir o produto.');
+    } finally {
+      setBusyProductId(null);
+      setConfirmDeleteProduct(null);
+    }
   };
 
   const onSubmitProduct = async (values: ProductFormValues) => {
@@ -594,14 +643,35 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           {canManage && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => openEditProductModal(prod)}
-                            >
-                              Editar
-                            </Button>
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => openEditProductModal(prod)}
+                              >
+                                Editar
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyProductId === prod.id}
+                                onClick={() => void handleToggleProductActive(prod)}
+                              >
+                                {prod.active ? 'Desativar' : 'Ativar'}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyProductId === prod.id}
+                                onClick={() => setConfirmDeleteProduct(prod)}
+                                className="text-[#92141A]"
+                              >
+                                Excluir
+                              </Button>
+                            </>
                           )}
                           {canCreateOrder && (
                             <Button
@@ -858,6 +928,22 @@ export const CatalogAndProductsView: React.FC<CatalogAndProductsViewProps> = ({
           </div>
         </form>
       </Modal>
+
+      {/* Confirmação de exclusão definitiva de produto sem uso */}
+      <ConfirmDialog
+        open={Boolean(confirmDeleteProduct)}
+        onClose={() => setConfirmDeleteProduct(null)}
+        onConfirm={() => void handleConfirmDeleteProduct()}
+        loading={Boolean(confirmDeleteProduct && busyProductId === confirmDeleteProduct.id)}
+        destructive
+        title="Excluir Produto Definitivamente"
+        confirmLabel="Excluir Produto"
+        description={
+          confirmDeleteProduct
+            ? `Excluir o produto "${confirmDeleteProduct.name}" (${confirmDeleteProduct.internalCode})? Esta ação só é permitida se o produto nunca tiver sido usado em pedidos, movimentações ou entregas. Caso contrário, use Desativar. A exclusão não pode ser desfeita.`
+            : ''
+        }
+      />
     </div>
   );
 };
