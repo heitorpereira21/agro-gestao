@@ -863,7 +863,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && (isAuthorizedReader(existing()) || (isVerifiedUser() && existing().email == request.auth.token.email)))
       );
-      allow list: if isAuthorizedReader(existing()) ||
+      allow list: if isAdmin() || isAuthorizedReader(existing()) ||
         (isVerifiedUser() && existing().email == request.auth.token.email);
       allow create: if isValidId(staffId) &&
         isValidStaffMember(incoming()) &&
@@ -895,7 +895,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(supplierId) &&
         isValidSupplier(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -921,7 +921,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(productId) &&
         isValidProduct(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -965,7 +965,7 @@ service cloud.firestore {
 
     match /product_costs/{productId} {
       allow get: if isValidId(productId) && isAdmin();
-      allow list: if isBootstrappedAdmin();
+      allow list: if isAdmin();
       allow create: if isValidId(productId) &&
         isValidProductCost(incoming()) &&
         incoming().productId == productId &&
@@ -1000,7 +1000,7 @@ service cloud.firestore {
           isAuthorizedReader(existing())
         ))
       );
-      allow list: if isAuthorizedReader(existing()) ||
+      allow list: if isAdmin() || isAuthorizedReader(existing()) ||
         (isVerifiedUser() && existing().sellerEmail == request.auth.token.email);
       allow create: if isValidId(clientId) &&
         isValidClient(incoming()) &&
@@ -1096,7 +1096,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(itemId) &&
         isValidOrderItem(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1159,7 +1159,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(historyId) &&
         isValidOrderHistoryEntry(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1180,7 +1180,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(movementId) &&
         isValidStockMovement(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1203,7 +1203,7 @@ service cloud.firestore {
 
     match /audit_logs/{logId} {
       allow get: if isValidId(logId) && isAdmin();
-      allow list: if isBootstrappedAdmin() || isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(logId) &&
         isValidAuditLog(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1219,7 +1219,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(deliveryId) &&
         isValidOrderDelivery(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1240,7 +1240,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(entryId) &&
         isValidFinancialEntry(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1267,7 +1267,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(accountId) &&
         isValidBankAccount(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1292,7 +1292,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(targetId) &&
         isValidSalesTarget(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1318,7 +1318,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       allow create: if isValidId(settingId) &&
         isValidOperationalSettings(incoming()) &&
         isValidActorUid(incoming().createdByUid) &&
@@ -1410,7 +1410,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && isAuthorizedReader(existing()))
       );
-      allow list: if isBootstrappedAdmin() || isAuthorizedReader(existing());
+      allow list: if isAdmin() || isAuthorizedReader(existing());
       // Browser clients must NEVER create, approve, reject, or mutate WhatsApp proposals directly.
       // Only the backend (Firebase Admin SDK) writes to stock_requests.
       allow create, update, delete: if false;
@@ -1418,13 +1418,13 @@ service cloud.firestore {
 
     match /whatsapp_diagnostics/{docId} {
       allow get: if isValidId(docId) && isAdmin();
-      allow list: if isBootstrappedAdmin();
+      allow list: if isAdmin();
       allow write: if false;
     }
 
     match /whatsapp_unknown_senders/{docId} {
       allow get: if isValidId(docId) && isAdmin();
-      allow list: if isBootstrappedAdmin();
+      allow list: if isAdmin();
       allow write: if false;
     }
   }

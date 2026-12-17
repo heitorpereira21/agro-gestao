@@ -307,7 +307,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDataError(null);
 
     const effectiveAuthEmail = (firebaseUser.email ?? '').toLowerCase();
-    const isBootstrappedReal = effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+    // Visão completa de dados: administrador de bootstrap OU qualquer perfil
+    // ADMINISTRADOR ativo (não apenas o e-mail fixo de bootstrap).
+    const isFullAdmin =
+      effectiveAuthEmail === BOOTSTRAPPED_ADMIN_EMAIL ||
+      userProfile.role === UserRole.ADMINISTRADOR;
     const isDemoGuest = false;
 
     const reportListenerError = (path: string) => (err: unknown) => {
@@ -357,7 +361,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ];
 
     // 1. Active Products only in real-time (~1.2k docs instead of 11.5k to preserve read quota)
-    const productsQuery = isBootstrappedReal
+    const productsQuery = isFullAdmin
       ? query(collection(db, 'products'), where('active', '==', true), limit(2500))
       : query(
           collection(db, 'products'),
@@ -381,7 +385,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 2. Suppliers
-    const suppliersQuery = isBootstrappedReal
+    const suppliersQuery = isFullAdmin
       ? query(collection(db, 'suppliers'), limit(200))
       : query(
           collection(db, 'suppliers'),
@@ -401,7 +405,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 3. Staff Directory (bounded)
-    const staffQuery = isBootstrappedReal
+    const staffQuery = isFullAdmin
       ? query(collection(db, 'staff_directory'), limit(200))
       : query(
           collection(db, 'staff_directory'),
@@ -424,7 +428,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 4. Clients (bounded)
-    const clientsQuery = isBootstrappedReal
+    const clientsQuery = isFullAdmin
       ? query(collection(db, 'clients'), limit(2500))
       : !isDemoGuest && userProfile?.role === UserRole.VENDEDOR
         ? query(
@@ -453,7 +457,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 5. Orders (bounded)
-    const ordersQuery = isBootstrappedReal
+    const ordersQuery = isFullAdmin
       ? query(collection(db, 'orders'), limit(1500))
       : !isDemoGuest && userProfile?.role === UserRole.VENDEDOR
         ? query(
@@ -482,7 +486,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 6. Order Items (bounded)
-    const itemsQuery = isBootstrappedReal
+    const itemsQuery = isFullAdmin
       ? query(collection(db, 'order_items'), limit(6000))
       : query(
           collection(db, 'order_items'),
@@ -503,7 +507,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 7. Order History (bounded)
-    const historyQuery = isBootstrappedReal
+    const historyQuery = isFullAdmin
       ? query(collection(db, 'order_history'), limit(3000))
       : query(
           collection(db, 'order_history'),
@@ -529,7 +533,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 8. Stock Movements (bounded to save daily quota)
-    const movementsQuery = isBootstrappedReal
+    const movementsQuery = isFullAdmin
       ? query(collection(db, 'stock_movements'), limit(2000))
       : query(
           collection(db, 'stock_movements'),
@@ -551,7 +555,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 9. Settings
-    const settingsQuery = isBootstrappedReal
+    const settingsQuery = isFullAdmin
       ? query(collection(db, 'settings'), limit(10))
       : query(
           collection(db, 'settings'),
@@ -575,8 +579,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 10. Restricted Admin-Only Collections (Audit Logs bounded; Product Costs lazy-loaded on demand)
-    if (isBootstrappedReal || isDemoGuest) {
-      const auditsQuery = isBootstrappedReal
+    if (isFullAdmin || isDemoGuest) {
+      const auditsQuery = isFullAdmin
         ? query(collection(db, 'audit_logs'), limit(500))
         : query(
             collection(db, 'audit_logs'),
@@ -603,7 +607,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // 11. Partial Post-NF-e Order Deliveries (bounded)
-    const deliveriesQuery = isBootstrappedReal
+    const deliveriesQuery = isFullAdmin
       ? query(collection(db, 'order_deliveries'), limit(2000))
       : query(
           collection(db, 'order_deliveries'),
@@ -627,13 +631,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 12. Financial Entries, Bank Accounts & Sales Targets (Admin, Billing & Open Workspace)
     const canListenFinance =
-      isBootstrappedReal ||
+      isFullAdmin ||
       isDemoGuest ||
       userProfile?.role === UserRole.ADMINISTRADOR ||
       userProfile?.role === UserRole.FATURAMENTO;
 
     if (canListenFinance) {
-      const finQuery = isBootstrappedReal
+      const finQuery = isFullAdmin
         ? query(collection(db, 'financial_entries'), limit(2500))
         : query(
             collection(db, 'financial_entries'),
@@ -655,7 +659,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
 
-      const bankQuery = isBootstrappedReal
+      const bankQuery = isFullAdmin
         ? query(collection(db, 'bank_accounts'), limit(100))
         : query(
             collection(db, 'bank_accounts'),
@@ -675,7 +679,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
 
-      const targetsQuery = isBootstrappedReal
+      const targetsQuery = isFullAdmin
         ? query(collection(db, 'sales_targets'), limit(500))
         : query(
             collection(db, 'sales_targets'),

@@ -186,6 +186,30 @@ export async function ensureAuthenticatedUserProfile(params: {
 
     if (existingSnap.exists()) {
       const data = existingSnap.data() as Omit<UserProfile, 'id'>;
+
+      // Garante o vínculo equipe (staff_directory) <-> usuário mesmo para quem
+      // fez o primeiro login antes de ser cadastrado pela administração.
+      // A regra do Firestore permite que o próprio usuário verificado preencha
+      // apenas o linkedUid quando ele ainda está vazio.
+      if (!isBootstrapped && normalizedEmail) {
+        try {
+          const staffQuery = query(
+            collection(db, 'staff_directory'),
+            where('email', '==', normalizedEmail)
+          );
+          const staffSnaps = await getDocs(staffQuery);
+          const matchedStaff = staffSnaps.docs[0];
+          if (matchedStaff && !matchedStaff.data().linkedUid) {
+            await updateDoc(doc(db, 'staff_directory', matchedStaff.id), {
+              linkedUid: uid,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Vínculo é conveniência; nunca bloqueia o login.
+        }
+      }
+
       const adminCheck = isBootstrapped || (await getDoc(adminRef)).exists();
       return {
         profile: { id: existingSnap.id, ...data },
@@ -755,6 +779,20 @@ export async function saveStaffMemberRecord(params: {
             active: parsed.active,
             updatedAt: serverTimestamp(),
           });
+        }
+
+        // Promoção a administrador: cria o documento /admins/{uid} exigido
+        // pelas regras de segurança do Firestore (isAdmin()).
+        if (parsed.role === UserRole.ADMINISTRADOR && parsed.active) {
+          const adminRef = doc(db, 'admins', existingStaff.linkedUid);
+          const adminSnap = await getDoc(adminRef);
+          if (!adminSnap.exists()) {
+            await setDoc(adminRef, {
+              uid: existingStaff.linkedUid,
+              grantedByUid: session.authUid,
+              createdAt: serverTimestamp(),
+            });
+          }
         }
       }
     } else {
