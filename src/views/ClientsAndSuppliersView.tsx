@@ -41,7 +41,11 @@ import {
   formatDateTimeBR,
 } from '../lib/utils';
 import { exportClientsWorkbook } from '../services/exportService';
-import { saveClientRecord, saveSupplierRecord } from '../services/firestoreService';
+import {
+  reassignClientsSeller,
+  saveClientRecord,
+  saveSupplierRecord,
+} from '../services/firestoreService';
 
 const RELATIONSHIP_LABELS: Record<Supplier['relationshipType'], string> = {
   REVENDEDOR_AUTORIZADO: 'Revendedor Autorizado (ex: DeLaval)',
@@ -75,6 +79,10 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
   const [clientModalOpen, setClientModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [historyClient, setHistoryClient] = useState<Client | null>(null);
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [reassignFrom, setReassignFrom] = useState('');
+  const [reassignTo, setReassignTo] = useState('');
+  const [reassigning, setReassigning] = useState(false);
 
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
@@ -87,6 +95,29 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
         (s) => s.active && (s.role === UserRole.VENDEDOR || s.role === UserRole.ADMINISTRADOR)
       ),
     [staffDirectory]
+  );
+
+  // Vendedores efetivamente presentes na carteira (inclui "sem vendedor"),
+  // usados na correção em lote de atribuição.
+  const currentSellerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const client of visibleClients) {
+      const email = (client.sellerEmail ?? '').trim().toLowerCase();
+      if (!map.has(email)) {
+        map.set(email, client.sellerName || (email ? email : 'Sem vendedor'));
+      }
+    }
+    return Array.from(map.entries()).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
+  }, [visibleClients]);
+
+  const reassignTargetCount = useMemo(
+    () =>
+      visibleClients.filter(
+        (c) =>
+          (c.sellerEmail ?? '').trim().toLowerCase() ===
+          reassignFrom.trim().toLowerCase()
+      ).length,
+    [visibleClients, reassignFrom]
   );
 
   // =========================================================================
@@ -253,6 +284,40 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
       toast.error(err instanceof Error ? err.message : 'Erro ao salvar cliente.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openReassignModal = () => {
+    setReassignFrom((session.activeEmail ?? '').toLowerCase());
+    setReassignTo('');
+    setReassignOpen(true);
+  };
+
+  const handleReassignSeller = async () => {
+    if (!session) return;
+    setReassigning(true);
+    try {
+      const target = staffDirectory.find((s) => s.id === reassignTo);
+      const count = await reassignClientsSeller({
+        session,
+        clients: visibleClients,
+        fromSellerEmail: reassignFrom,
+        toSeller: target
+          ? { staffId: target.id, name: target.name, email: target.email }
+          : null,
+      });
+      toast.success(
+        count > 0
+          ? `Vendedor reatribuído em ${count} cliente(s).`
+          : 'Nenhum cliente encontrado para o vendedor selecionado.'
+      );
+      setReassignOpen(false);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Erro ao reatribuir vendedor dos clientes.'
+      );
+    } finally {
+      setReassigning(false);
     }
   };
 
@@ -551,6 +616,12 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <Button type="button" variant="outline" size="sm" onClick={openReassignModal}>
+              <Users className="w-4 h-4" />
+              Reatribuir Vendedor
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -903,6 +974,63 @@ export const ClientsAndSuppliersView: React.FC<ClientsAndSuppliersViewProps> = (
             </div>
           </div>
         </form>
+      </Modal>
+
+      {/* Reatribuição em lote do vendedor responsável */}
+      <Modal
+        open={reassignOpen}
+        onClose={() => setReassignOpen(false)}
+        title="Reatribuir Vendedor dos Clientes"
+        subtitle="Corrige a atribuição em lote (ex.: clientes importados para o vendedor errado)."
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-slate-700">
+              Vendedor atual (a substituir)
+            </label>
+            <Select value={reassignFrom} onChange={(e) => setReassignFrom(e.target.value)}>
+              {currentSellerOptions.map(([email, label]) => (
+                <option key={email || 'SEM'} value={email}>
+                  {label}
+                  {email ? ` (${email})` : ''}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-slate-700">
+              Novo vendedor
+            </label>
+            <Select value={reassignTo} onChange={(e) => setReassignTo(e.target.value)}>
+              <option value="">Sem vendedor (limpar atribuição)</option>
+              {sellersList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.staffCode}) · {s.email}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div className="rounded-lg border border-[#C8DAEE] bg-[#EFF4FA]/60 p-3 text-xs text-[#103E70]">
+            {reassignTargetCount} cliente(s) serão atualizados. A operação grava em
+            lotes e fica registrada na auditoria.
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#DCE4EE]">
+            <Button type="button" variant="outline" onClick={() => setReassignOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              disabled={reassigning || reassignTargetCount === 0}
+              onClick={() => void handleReassignSeller()}
+            >
+              {reassigning ? 'Reatribuindo...' : 'Confirmar Reatribuição'}
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       {/* Client Order History Modal */}

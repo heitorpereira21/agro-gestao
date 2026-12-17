@@ -44,7 +44,7 @@ service cloud.firestore {
     function isAdmin() {
       return isBootstrappedAdmin() || (
         isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      ) || hasRole('ADMINISTRADOR');
     }
 
     function hasActiveUserDoc() {

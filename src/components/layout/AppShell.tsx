@@ -177,9 +177,6 @@ export const AppShell: React.FC<AppShellProps> = ({
 }) => {
   const {
     session,
-    isRealAdmin,
-    simulatedIdentity,
-    setSimulatedIdentity,
     staffDirectory,
     products,
     visibleOrders,
@@ -289,72 +286,10 @@ export const AppShell: React.FC<AppShellProps> = ({
     return list;
   }, [products, visibleOrders, activeRole]);
 
-  const primaryAdminStaff = useMemo(
-    () =>
-      staffDirectory.find(
-        (s) => s.active && !s.isDemo && s.role === UserRole.ADMINISTRADOR
-      ),
-    [staffDirectory]
-  );
-
-  const selectableStaff = useMemo(
-    () =>
-      staffDirectory.filter(
-        (s) => s.active && (!primaryAdminStaff || s.id !== primaryAdminStaff.id)
-      ),
-    [staffDirectory, primaryAdminStaff]
-  );
-
-  const activeOperatorSelectValue = useMemo(() => {
-    if (!simulatedIdentity) return 'REAL_ADMIN';
-    if (primaryAdminStaff && simulatedIdentity.staffId === primaryAdminStaff.id) {
-      return 'REAL_ADMIN';
-    }
-    if (staffDirectory.some((s) => s.id === simulatedIdentity.staffId)) {
-      return simulatedIdentity.staffId;
-    }
-    return simulatedIdentity.role;
-  }, [simulatedIdentity, primaryAdminStaff, staffDirectory]);
-
   if (!session) return null;
 
   const currentNavMeta =
     ALL_NAV_ITEMS.find((i) => i.id === activeSection) ?? ALL_NAV_ITEMS[0];
-
-  const handleRoleSwitch = (value: string) => {
-    if (value === 'REAL_ADMIN') {
-      setSimulatedIdentity(null);
-      return;
-    }
-
-    const staff = staffDirectory.find((s) => s.id === value);
-    if (staff) {
-      setSimulatedIdentity({
-        role: staff.role,
-        name: staff.name,
-        email: staff.email,
-        staffId: staff.id,
-        maxDiscountBps: staff.maxDiscountBps,
-      });
-      if (!canAccessSection(staff.role, activeSection)) {
-        onNavigate('dashboard');
-      }
-      return;
-    }
-
-    const roleEnum = value as UserRole;
-    setSimulatedIdentity({
-      role: roleEnum,
-      name: `Operador — ${ROLE_LABELS[roleEnum]}`,
-      email: `${roleEnum.toLowerCase()}@agroreal.com.br`,
-      staffId: `perfil_${roleEnum.toLowerCase()}`,
-      maxDiscountBps:
-        roleEnum === UserRole.VENDEDOR ? settings.defaultMaxSellerDiscountBps : 0,
-    });
-    if (!canAccessSection(roleEnum, activeSection)) {
-      onNavigate('dashboard');
-    }
-  };
 
   const groups = ['Operação Comercial', 'Estoque & Faturamento', 'Gestão & Governança'] as const;
 
@@ -569,54 +504,6 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </header>
 
-        {/* Operator Selector Bar (Direct Production Mode without Login) */}
-        {isRealAdmin && (
-          <div className="bg-[#F0F4F9] border-b border-[#DCE4EE] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="font-medium text-slate-700">Operador ativo:</span>
-              <select
-                aria-label="Selecionar operador ativo no sistema"
-                value={activeOperatorSelectValue}
-                onChange={(e) => handleRoleSwitch(e.target.value)}
-                className="min-h-[34px] rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-slate-900 focus:border-[#103E70] focus:outline-none focus:ring-2 focus:ring-[#103E70]/20"
-              >
-                <option value="REAL_ADMIN">
-                  {primaryAdminStaff
-                    ? `Administrador — ${primaryAdminStaff.name} (${primaryAdminStaff.staffCode})`
-                    : 'Administração Geral — Agro Real'}
-                </option>
-                {selectableStaff.length > 0 && (
-                  <optgroup label="Equipe e Vendedores Cadastrados">
-                    {selectableStaff.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {ROLE_LABELS[s.role]} — {s.name} ({s.staffCode})
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                <optgroup label="Perfis Operacionais">
-                  <option value={UserRole.VENDEDOR}>Perfil Vendedor Comercial</option>
-                  <option value={UserRole.ESTOQUISTA}>Perfil Estoquista</option>
-                  <option value={UserRole.FATURAMENTO}>Perfil Faturamento</option>
-                </optgroup>
-              </select>
-              {session.isSimulatingRole && (
-                <button
-                  type="button"
-                  onClick={() => setSimulatedIdentity(null)}
-                  className="text-xs font-semibold text-[#103E70] hover:text-[#92141A] hover:underline cursor-pointer"
-                >
-                  Voltar à Administração Geral
-                </button>
-              )}
-            </div>
-
-            <span className="hidden md:inline text-slate-500">
-              Unidade Matriz · Rodovia BR-040, KM 794 — Juiz de Fora/MG
-            </span>
-          </div>
-        )}
-
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {children}
@@ -797,40 +684,6 @@ export const AppShell: React.FC<AppShellProps> = ({
             </p>
           </div>
 
-          {isRealAdmin && (
-            <div className="pt-3 border-t border-[#DCE4EE] space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700">
-                Alternar operador ativo
-              </label>
-              <select
-                aria-label="Alternar operador ativo"
-                value={activeOperatorSelectValue}
-                onChange={(e) => handleRoleSwitch(e.target.value)}
-                className="w-full min-h-[38px] rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-slate-900 focus:border-[#103E70] focus:outline-none focus:ring-2 focus:ring-[#103E70]/20"
-              >
-                <option value="REAL_ADMIN">
-                  {primaryAdminStaff
-                    ? `Administrador — ${primaryAdminStaff.name} (${primaryAdminStaff.staffCode})`
-                    : 'Administração Geral — Agro Real'}
-                </option>
-                {selectableStaff.length > 0 && (
-                  <optgroup label="Equipe e Vendedores Cadastrados">
-                    {selectableStaff.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {ROLE_LABELS[s.role]} — {s.name} ({s.staffCode})
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                <optgroup label="Perfis Operacionais">
-                  <option value={UserRole.VENDEDOR}>Perfil Vendedor Comercial</option>
-                  <option value={UserRole.ESTOQUISTA}>Perfil Estoquista</option>
-                  <option value={UserRole.FATURAMENTO}>Perfil Faturamento</option>
-                </optgroup>
-              </select>
-            </div>
-          )}
-
           <div className="pt-3 border-t border-[#DCE4EE] text-xs text-slate-600 space-y-1">
             <p>Unidade: {settings.companyName}</p>
             <p>Localização: {settings.address}</p>
@@ -859,31 +712,17 @@ export const AppShell: React.FC<AppShellProps> = ({
           )}
 
           <div className="pt-4 border-t border-[#DCE4EE] flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {session.isSimulatingRole && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setSimulatedIdentity(null);
-                    setProfileOpen(false);
-                  }}
-                >
-                  Voltar à Administração Geral
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setProfileOpen(false);
-                  void signOut();
-                }}
-              >
-                <LogOut className="w-4 h-4 text-[#92141A]" />
-                Sair da conta
-              </Button>
-            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setProfileOpen(false);
+                void signOut();
+              }}
+            >
+              <LogOut className="w-4 h-4 text-[#92141A]" />
+              Sair da conta
+            </Button>
             <Button type="button" onClick={() => setProfileOpen(false)}>
               Fechar
             </Button>

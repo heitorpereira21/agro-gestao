@@ -770,6 +770,71 @@ export async function saveClientRecord(params: {
   }
 }
 
+/**
+ * Reatribui o vendedor responsável de clientes em lote (correção de importação).
+ * Grava em lotes de 400 (limite do Firestore) e registra auditoria.
+ */
+export async function reassignClientsSeller(params: {
+  session: ActingSession;
+  clients: Client[];
+  fromSellerEmail: string;
+  toSeller: { staffId: string; name: string; email: string } | null;
+}): Promise<number> {
+  const { session, clients, fromSellerEmail, toSeller } = params;
+  assertPermission(
+    session.activeRole,
+    'MANAGE_ALL_CLIENTS',
+    'reatribuir vendedor responsável de clientes'
+  );
+
+  const fromEmail = fromSellerEmail.trim().toLowerCase();
+  const targets = clients.filter(
+    (client) => (client.sellerEmail ?? '').trim().toLowerCase() === fromEmail
+  );
+  if (targets.length === 0) return 0;
+
+  const CHUNK_SIZE = 400;
+  let updated = 0;
+
+  try {
+    for (let start = 0; start < targets.length; start += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const chunk = targets.slice(start, start + CHUNK_SIZE);
+      for (const client of chunk) {
+        batch.update(doc(db, 'clients', client.id), {
+          sellerStaffId: toSeller?.staffId ?? '',
+          sellerName: toSeller?.name ?? '',
+          sellerEmail: toSeller?.email ?? '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      updated += chunk.length;
+    }
+
+    await recordAuditLog({
+      session,
+      module: AuditModule.CLIENTES,
+      action: 'VENDEDOR_CLIENTES_REATRIBUIDO',
+      entityType: 'ClientBatch',
+      entityId: 'reassign-seller',
+      summary: `Vendedor de ${updated} cliente(s) reatribuído de "${fromEmail || 'sem vendedor'}" para "${toSeller?.email || 'sem vendedor'}".`,
+      changeDetails: `Correção em lote executada por ${session.activeEmail}.`,
+      isDemo: false,
+    });
+
+    return updated;
+  } catch (error) {
+    if (updated > 0) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Reatribuição interrompida após ${updated} cliente(s). Detalhe: ${detail}`
+      );
+    }
+    handleFirestoreError(error, OperationType.UPDATE, 'clients/reassign-seller');
+  }
+}
+
 export async function saveSupplierRecord(params: {
   session: ActingSession;
   rawValues: SupplierFormValues;
@@ -2131,12 +2196,17 @@ export async function commitConfirmedClientImport(params: {
       const chunk = validItems.slice(start, start + BATCH_CHUNK_SIZE);
 
       for (const item of chunk) {
-        const matchedSeller = staffDirectory.find(
-          (s) => s.email.toLowerCase() === item.sellerEmail.toLowerCase()
-        );
-        const sellerEmail = matchedSeller?.email ?? session.activeEmail;
-        const sellerName = matchedSeller?.name ?? session.activeName;
-        const sellerStaffId = matchedSeller?.id ?? session.authUid;
+        const matchedSeller = item.sellerEmail
+          ? staffDirectory.find(
+              (s) => s.email.toLowerCase() === item.sellerEmail.toLowerCase()
+            )
+          : undefined;
+        // Nunca atribui o importador como vendedor: sem vendedor informado (ou
+        // sem correspondência), o cliente fica SEM vendedor e pode ser
+        // atribuído depois pela tela de clientes.
+        const sellerEmail = matchedSeller?.email ?? '';
+        const sellerName = matchedSeller?.name ?? '';
+        const sellerStaffId = matchedSeller?.id ?? '';
         const authorizedEmails = buildAuthorizedEmails(staffDirectory, [
           session.authEmail,
           sellerEmail,
